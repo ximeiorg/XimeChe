@@ -9,7 +9,19 @@
 # 编 CUDA 不需要 GPU，但需要 CUDA toolkit；没有 nvidia-smi 时必须自己给
 # CUDA_COMPUTE_CAP（例如 CUDA_COMPUTE_CAP=80），否则 candle 的构建脚本会
 # 探测失败、直接报错中断。
-set -euo pipefail
+set -Eeuo pipefail
+
+# 失败时报出「第几行、哪条命令」：CI 日志里常常只剩一句 exit 101，看不出是
+# cargo、dpkg-deb 还是 grep 挂的。set -E 让函数里的失败也能冒到这里。
+on_error() {
+    local code=$1 line=$2 cmd=$3
+    if [ -n "${GITHUB_ACTIONS:-}" ]; then
+        printf '::error file=packaging/build-deb.sh,line=%s::退出码 %s：%s\n' "$line" "$code" "$cmd" >&2
+    else
+        printf '\033[31m错误: 第 %s 行失败（退出码 %s）：%s\033[0m\n' "$line" "$code" "$cmd" >&2
+    fi
+}
+trap 'on_error $? "$LINENO" "$BASH_COMMAND"' ERR
 
 REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$REPO"
