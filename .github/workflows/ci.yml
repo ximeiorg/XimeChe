@@ -174,10 +174,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # 只编 speechd 也要装 librime-dev：xime-speechd → xime-config → librime
+      # （xime-config 的 rime_deploy.rs 用了 librime），链接期会带 `-lrime`。
+      # 缺这个包的表现是 rust-lld: unable to find library -lrime，跟 CUDA 无关。
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libasound2-dev pkg-config gcc-12 g++-12
+          sudo apt-get install -y \
+            librime-dev \
+            libasound2-dev \
+            pkg-config \
+            gcc-12 g++-12
 
       # 直接用 NVIDIA 的 apt 源，不走 Jimver/cuda-toolkit。两个理由：
       #   1) 那个 action 的「可用版本」是源码里写死的数组（v0.2.19 最新只到
