@@ -1,6 +1,31 @@
 # XimeChe（曦码·澈输入法）开发进度
 
 ## 当前状态
+**rime-wubi 方案数据改为安装时下载 release 包（2026-12-01）。**
+
+上游 `kingzcheung/rime-wubi` 发布了 2.2.2；按需求把 `rime-wubi/` 从 git 子模块改成
+「安装/打包时下载 + sha256 校验」，并使用 `-extra` 包（带拼音增强词库）。
+
+- 新增 [scripts/rime-wubi.sh](scripts/rime-wubi.sh)：钉住 `2.2.2-extra` 的 URL 与
+  sha256，缓存到 `~/.cache/xime`；解压后把 `*.yaml`、`lua/`、`opencc/`、`LICENSE`
+  部署到目标目录（顺带补上以前漏装的 opencc，繁体方案才真正可用）。离线用
+  `XIME_RIME_WUBI_ZIP=/path/to/zip`。
+- `install.sh` / `dev-install.sh` / `packaging/stage.sh` 全部改调这个脚本；
+  `crates/xime-pack` 的 deb assets 补 `opencc/*` 与 `LICENSE`，`build-deb.sh`
+  打包前把数据物化到源码树 `rime-wubi/`（已 gitignore）。
+- **打包产物行为不变**：deb/rpm/Arch/便携包仍在构建期把方案数据打进包，安装时
+  不联网；Release 源码包也内置该数据（source job 先下载再打 tarball）。CI 增加
+  产物自检：deb/便携包/rpm/arch 都必须能找到 `rime-data/wubi86.schema.yaml` 与
+  `rime-data/opencc/`。
+- 删除 `.gitmodules` 与 gitlink；CI 的 XimeChe checkout 去掉
+  `submodules: recursive`；`PKGBUILD` / RPM spec 删掉子模块 commit 记录，改为
+  共用脚本里的版本定义。
+- 文档：README（依赖/安装/FAQ）、packaging/README、PR 模板同步。
+
+验证：脚本的本地 zip / 缓存 / 坏缓存重下 / sha 不符四条路径；`stage.sh` 用临时
+DESTDIR 产出 22 个 yaml + 4 个 lua + 9 个 opencc 文件 + LICENSE；`cargo deb -p xime
+--no-build` 的包清单里确认包含 opencc 与 LICENSE；全部脚本 `bash -n` 通过。
+
 **CUDA 13.5 工具链：按 13.4 的绑定编译（2026-11-28）。**
 
 `XIME_SPEECH_REBUILD=1 ./dev-install.sh` 在 CUDA 13.5 上失败：cudarc 0.19.10 的

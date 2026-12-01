@@ -64,22 +64,12 @@ fi
 # Install default config file
 install -Dm644 "${PROJECT_ROOT}/resources/xime.yaml" "${DATADIR}/xime/xime.yaml"
 
-# Install rime-wubi schemas to shared directory
-if [ -d "${PROJECT_ROOT}/rime-wubi" ]; then
-    install -d "${DATADIR}/xime/rime-data"
-    for file in "${PROJECT_ROOT}/rime-wubi"/*.yaml; do
-        [ -f "$file" ] && install -m644 "$file" "${DATADIR}/xime/rime-data/"
-    done
-    # Copy lua/ subdirectory (uuid, date_translator, etc.)
-    if [ -d "${PROJECT_ROOT}/rime-wubi/lua" ]; then
-        install -d "${DATADIR}/xime/rime-data/lua"
-        for lua_file in "${PROJECT_ROOT}/rime-wubi/lua"/*.lua; do
-            [ -f "$lua_file" ] && install -m644 "$lua_file" "${DATADIR}/xime/rime-data/lua/"
-        done
-        echo "Installed lua scripts to ${DATADIR}/xime/rime-data/lua"
-    fi
-    echo "Installed rime-wubi schemas to ${DATADIR}/xime/rime-data"
-fi
+# Install rime-wubi schemas to shared directory.
+#
+# 方案数据不再以 git 子模块随仓库分发：scripts/rime-wubi.sh 按钉死版本
+# （2.2.2-extra）+ sha256 从 GitHub Release 下载，带缓存，校验后解压部署。
+# 离线安装可先手动下载 zip，再设 XIME_RIME_WUBI_ZIP=/path/to/zip 重跑。
+"${PROJECT_ROOT}/scripts/rime-wubi.sh" "${DATADIR}/xime/rime-data"
 
 echo "Installation complete!"
 echo ""

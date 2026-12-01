@@ -53,16 +53,10 @@ fi
 # ── 默认配置 + Rime 方案数据 ──────────────────────────────────────────────
 install -Dm644 resources/xime.yaml "$DESTDIR$DATADIR/xime/xime.yaml"
 
-schemas=(rime-wubi/*.yaml)
-[ ${#schemas[@]} -gt 0 ] || die "rime-wubi/ 为空：子模块未初始化（git submodule update --init --recursive）"
-install -d "$DESTDIR$DATADIR/xime/rime-data"
-install -m644 "${schemas[@]}" "$DESTDIR$DATADIR/xime/rime-data/"
-
-luas=(rime-wubi/lua/*.lua)
-if [ ${#luas[@]} -gt 0 ]; then
-    install -d "$DESTDIR$DATADIR/xime/rime-data/lua"
-    install -m644 "${luas[@]}" "$DESTDIR$DATADIR/xime/rime-data/lua/"
-fi
+# 方案数据不再来自 git 子模块：scripts/rime-wubi.sh 按钉死版本从 GitHub Release
+# 下载（sha256 校验、带缓存），解压后把 yaml / lua / opencc 部署到目标目录。
+# 打包机离线时用 XIME_RIME_WUBI_ZIP=/path/to/rime-wubi-2.2.2-extra.zip。
+"$ROOT/scripts/rime-wubi.sh" "$DESTDIR$DATADIR/xime/rime-data"
 
 # ── 图标 ──────────────────────────────────────────────────────────────────
 for size in 48x48 64x64 128x128 256x256 512x512; do

@@ -19,7 +19,7 @@
 - librime 集成，复用现有五笔/拼音方案和词典
 - 自绘候选窗 UI，纯 Rust 渲染
 - 系统托盘 + 独立设置界面（Iced），支持动态切换输入方案
-- 仅使用项目自带的 `rime-wubi` 方案，不混入系统 librime-data 内置方案
+- 仅使用 `rime-wubi` 方案（安装时从 release 下载，不混入系统 librime-data 内置方案）
 
 ## 效果预览
 
@@ -54,7 +54,7 @@ xime-wayland/
 │   ├── dbus/             # DBus 服务文件
 │   ├── applications/     # 桌面入口文件（xime-launcher / xime-setup）
 │   └── icons/            # 多尺寸 PNG 应用图标
-├── rime-wubi/            # 五笔/拼音方案数据（git 子模块）
+├── scripts/              # 构建/安装辅助（rime-wubi 方案数据下载等）
 └── dev-install.sh        # 开发安装脚本
 ```
 
@@ -77,6 +77,8 @@ Wayland 连接 → 按键事件 → Rime → 候选词 → 提交文本
 
 - `librime` (>= 1.8) - Rime 输入法引擎
 - `libxkbcommon` (>= 1.0) - 键盘布局处理
+- 安装脚本（`install.sh` / `dev-install.sh`）还需要 `curl` 或 `wget` 下载
+  rime-wubi 方案包，以及 `unzip` / `bsdtar` / `python3` 之一解压
 
 安装方法：
 
@@ -85,7 +87,10 @@ Wayland 连接 → 按键事件 → Rime → 候选词 → 提交文本
 sudo apt install librime-dev libxkbcommon-dev
 ```
 
-五笔方案数据由项目自带（`rime-wubi` 子模块），安装时会自动部署到 `~/.config/xime/rime/`。
+五笔方案数据来自上游 `kingzcheung/rime-wubi` 的 **2.2.2-extra** release 包，安装
+脚本会下载、校验 sha256 并部署到共享数据目录（`~/.local/share/xime/rime-data` 或
+`/usr/share/xime/rime-data`），daemon 首次启动再把它复制到 `~/.config/xime/rime/`。
+离线安装可先手动下载 `rime-wubi-2.2.2-extra.zip`，再设 `XIME_RIME_WUBI_ZIP=/path/to/zip`。
 理论上，也支持其他方案。
 
 ## 安装
@@ -102,6 +107,9 @@ sudo apt install ./xime_*_amd64.deb
 两个包的文件清单完全一样，只差语音识别守护进程 `xime-speechd` 的后端，所以
 互相冲突——装一个即可。CUDA 版需要 NVIDIA 驱动 + CUDA 12 运行时（`libcudart.so.12`
 等），细节见 [packaging/README.md](packaging/README.md)。
+
+deb / rpm / Arch / 便携包都**内置**了 rime-wubi 方案数据（打包时下载并打进包），
+安装时不需要联网；只有从源码用 `install.sh` / `dev-install.sh` 安装时才会下载。
 
 安装后重新登录 KDE Plasma。
 
@@ -129,7 +137,8 @@ sudo apt install -y \
 
 所有 Rime 数据统一放在 `~/.config/xime/rime/` 单目录：
 
-- rime-wubi 方案源文件（`*.schema.yaml`、`*.dict.yaml`、`default.yaml`、`lua/`）
+- rime-wubi 方案源文件（`*.schema.yaml`、`*.dict.yaml`、`default.yaml`、`lua/`、
+  `opencc/`；来自安装时下载的 release 包）
 - librime 部署产物（`build/`）
 - 用户词典与 `default.custom.yaml`
 
@@ -196,7 +205,7 @@ A: 将方案文件复制到 `~/.config/xime/rime/`，然后在设置界面选择
 
 ### Q: 为什么候选词数量是 20 而不是我配置的 5？
 
-A: rime 中 schema 文件自身的 `menu.page_size` 优先级高于 `default.custom.yaml` 的 patch。请修改 `rime-wubi/` 对应 schema 文件中的 `menu.page_size`，或为方案添加 `<schema>.custom.yaml` 覆盖。
+A: rime 中 schema 文件自身的 `menu.page_size` 优先级高于 `default.custom.yaml` 的 patch。方案文件来自上游 `kingzcheung/rime-wubi` 的 release 包（安装在 `~/.local/share/xime/rime-data` 或 `/usr/share/xime/rime-data`），升级请等上游发版；本机临时改法是为该方案添加 `<schema>.custom.yaml` 覆盖 `menu.page_size`。
 
 ## 许可证
 

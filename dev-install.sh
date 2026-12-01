@@ -49,10 +49,8 @@ pkill -9 xime-launcher 2>/dev/null || true
 pkill -9 xime-speechd 2>/dev/null || true
 sleep 1
 
-# Initialize git submodules (rime-wubi for data, libximecore for librime)
-if [ -f "${PROJECT_ROOT}/.gitmodules" ]; then
-    git submodule update --init --recursive
-fi
+# libximecore 的 librime 子模块要初始化；本仓库没有子模块了（方案数据改为
+# 安装时下载 release 包，见 scripts/rime-wubi.sh）。
 if [ -f "${LIBXIMECORE}/.gitmodules" ]; then
     git -C "${LIBXIMECORE}" submodule update --init --recursive
 fi
@@ -210,23 +208,10 @@ if [ ! -f "${CONFIGDIR}/xime.custom.yaml" ]; then
 fi
 
 # Install rime-wubi schemas to read-only shared data dir (dev install).
-# 用户数据目录 ~/.config/xime/rime 不落默认文件；librime 在用户目录无同名文件时自动回退到此处。
+# 用户数据目录 ~/.config/xime/rime 不落默认文件；librime 在用户目录无同名文件时
+# 自动回退到此处。数据来自 release 包（钉版本 + sha256，带缓存），不再是子模块。
 RIMEDATADIR="${HOME}/.local/share/xime/rime-data"
-if [ -d "${PROJECT_ROOT}/rime-wubi" ]; then
-    install -d "${RIMEDATADIR}"
-    for file in "${PROJECT_ROOT}/rime-wubi"/*.yaml; do
-        [ -f "$file" ] && install -m644 "$file" "${RIMEDATADIR}/"
-    done
-    # Copy lua/ subdirectory (uuid, date_translator, etc.)
-    if [ -d "${PROJECT_ROOT}/rime-wubi/lua" ]; then
-        install -d "${RIMEDATADIR}/lua"
-        for lua_file in "${PROJECT_ROOT}/rime-wubi/lua"/*.lua; do
-            [ -f "$lua_file" ] && install -m644 "$lua_file" "${RIMEDATADIR}/lua/"
-        done
-        echo "Installed lua scripts to ${RIMEDATADIR}/lua"
-    fi
-    echo "Installed rime-wubi schemas to ${RIMEDATADIR}"
-fi
+"${PROJECT_ROOT}/scripts/rime-wubi.sh" "${RIMEDATADIR}"
 
 # 桌面集成：KDE 走 KWin 的虚拟键盘机制（写 kwinrc），其他 Wayland 桌面
 # （COSMIC / GNOME / sway）没有这套机制，只能靠 XDG autostart 把 daemon 拉起来。

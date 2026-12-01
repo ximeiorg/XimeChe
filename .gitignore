@@ -3,6 +3,9 @@
 .cargo/config.toml
 .zcode/
 
+# rime-wubi 方案数据：安装/打包时由 scripts/rime-wubi.sh 下载到此处（不入库）
+/rime-wubi/
+
 # 打包中间产物
 /rpmbuild/
 /packaging/arch/src/

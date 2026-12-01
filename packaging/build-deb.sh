@@ -9,7 +9,19 @@
 # 编 CUDA 不需要 GPU，但需要 CUDA toolkit；没有 nvidia-smi 时必须自己给
 # CUDA_COMPUTE_CAP（例如 CUDA_COMPUTE_CAP=80），否则 candle 的构建脚本会
 # 探测失败、直接报错中断。
-set -euo pipefail
+set -Eeuo pipefail
+
+# 失败时报出「第几行、哪条命令」：CI 日志里常常只剩一句 exit 101，看不出是
+# cargo、dpkg-deb 还是 grep 挂的。set -E 让函数里的失败也能冒到这里。
+on_error() {
+    local code=$1 line=$2 cmd=$3
+    if [ -n "${GITHUB_ACTIONS:-}" ]; then
+        printf '::error file=packaging/build-deb.sh,line=%s::退出码 %s：%s\n' "$line" "$code" "$cmd" >&2
+    else
+        printf '\033[31m错误: 第 %s 行失败（退出码 %s）：%s\033[0m\n' "$line" "$code" "$cmd" >&2
+    fi
+}
+trap 'on_error $? "$LINENO" "$BASH_COMMAND"' ERR
 
 REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$REPO"
@@ -212,11 +224,24 @@ inspect() {
     else
         echo "  语音后端 cpu"
     fi
+    # 方案数据必须随包（构建期由 scripts/rime-wubi.sh 下载并打进 deb），
+    # 不能留到安装后再取。
+    dpkg-deb -c "$deb" | grep -q 'usr/share/xime/rime-data/wubi86.schema.yaml' ||
+        die "$deb 里没有 rime-wubi 方案数据"
+    dpkg-deb -c "$deb" | grep -q 'usr/share/xime/rime-data/opencc/' ||
+        die "$deb 里没有 opencc 词典"
+    echo "  方案数据：含 rime-wubi（yaml + opencc）"
     rm -rf "$bin"
 }
 
 say "构建主程序（xime-daemon / launcher / setup）"
 cargo build --release
+
+# cargo-deb 的 assets 从源码树 rime-wubi/ 收集（见 crates/xime-pack/Cargo.toml）。
+# 先按钉死版本下载/校验并物化；有缓存时不会重复下载，离线时用
+# XIME_RIME_WUBI_ZIP=/path/to/rime-wubi-2.2.2-extra.zip。
+say "准备 rime-wubi 方案数据"
+"$REPO/scripts/rime-wubi.sh" "$REPO/rime-wubi"
 
 DEBS=()
 # 两个变体都写在 target/debian 下同一个位置，打第二个前必须清空；先把成果
