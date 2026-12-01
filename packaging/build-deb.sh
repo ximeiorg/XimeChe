@@ -230,6 +230,12 @@ inspect() {
 say "构建主程序（xime-daemon / launcher / setup）"
 cargo build --release
 
+# cargo-deb 的 assets 从源码树 rime-wubi/ 收集（见 crates/xime-pack/Cargo.toml）。
+# 先按钉死版本下载/校验并物化；有缓存时不会重复下载，离线时用
+# XIME_RIME_WUBI_ZIP=/path/to/rime-wubi-2.2.2-extra.zip。
+say "准备 rime-wubi 方案数据"
+"$REPO/scripts/rime-wubi.sh" "$REPO/rime-wubi"
+
 DEBS=()
 # 两个变体都写在 target/debian 下同一个位置，打第二个前必须清空；先把成果
 # 挪到独立目录，否则 CPU 包会被下一次 rm -rf 删掉。

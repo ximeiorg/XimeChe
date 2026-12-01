@@ -9,7 +9,7 @@
 
 - [ ] daemon / 按键处理（Wayland 协议、焦点、Rime 交互）
 - [ ] 候选窗 / preedit / 自绘 UI
-- [ ] Rime 方案数据（`rime-wubi/`）
+- [ ] Rime 方案数据：升级时同步了 `scripts/rime-wubi.sh` 的版本与 sha256
 - [ ] 托盘 / 设置程序
 - [ ] 打包 / CI
 - [ ] 文档

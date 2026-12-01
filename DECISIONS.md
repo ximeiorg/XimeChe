@@ -1,5 +1,29 @@
 # XimeChe（曦码·澈输入法）重要决策
 
+## 2026-12-01: rime-wubi 数据从 git 子模块改为钉版本的 Release 包
+
+**问题**：方案数据挂成子模块有几个长期成本：GitHub 自动生成的源码包不含子模块，
+RPM/Arch 要么依赖我们自己打的「含子模块」源码包、要么各自 clone 上游；版本跟的是
+commit（`_rime_wubi_commit`），与发布物脱节；每个 CI checkout 都得
+`submodules: recursive`。上游 2.2.2 的 release 提供 `-extra` 包（带
+`pinyin_simp_extra` 增强词库）。
+
+**决策**：
+
+1. 数据源钉成 `rime-wubi-2.2.2-extra.zip`，sha256 写进 `scripts/rime-wubi.sh`；
+   下载带缓存、校验后才解压，部署 `*.yaml` + `lua/` + `opencc/` + `LICENSE`。
+   离线安装/打包用 `XIME_RIME_WUBI_ZIP` 指本地包——不把「必须联网」写死。
+2. 所有构建/安装入口共用这一个脚本（`install.sh`、`dev-install.sh`、
+   `packaging/stage.sh`；RPM/Arch 经由 stage.sh）。deb 走 cargo-deb 的 assets，
+   由 `packaging/build-deb.sh` 在打包前把数据物化到源码树 `rime-wubi/`
+   （gitignore，不再是子模块）。
+3. 顺带把 `opencc/` 纳入部署：以前只装 yaml + lua，繁体转换（`s2hk` 等）实际
+   缺词典。
+
+**代价**：安装/打包机需要网络（或手头有本地 zip）；上游换版本时改脚本顶部两行
+（版本 + sha256）。删除 `.gitmodules` 后，老开发者本地的子模块目录会变成普通
+（被忽略的）目录，脚本重跑会把受管的文件覆盖成发布包内容。
+
 ## 2026-11-28: CUDA 13.5 工具链：按 13.4 的绑定编译
 
 **问题**：cudarc 0.19.10 的 `build.rs` 只认白名单（最高 13.4），本机 CUDA 升级到

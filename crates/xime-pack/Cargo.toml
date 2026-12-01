@@ -43,8 +43,12 @@ assets = [
     ["../../resources/icons/128x128/apps/xime.png", "usr/share/icons/hicolor/128x128/apps/", "644"],
     ["../../resources/icons/256x256/apps/xime.png", "usr/share/icons/hicolor/256x256/apps/", "644"],
     ["../../resources/icons/512x512/apps/xime.png", "usr/share/icons/hicolor/512x512/apps/", "644"],
+    # 方案数据由 scripts/rime-wubi.sh 在打包前物化到源码树 rime-wubi/（gitignore，
+    # 不再是子模块）；文件清单必须与 packaging/stage.sh 的部署内容一致。
     ["../../rime-wubi/*.yaml", "usr/share/xime/rime-data/", "644"],
     ["../../rime-wubi/lua/*.lua", "usr/share/xime/rime-data/lua/", "644"],
+    ["../../rime-wubi/opencc/*", "usr/share/xime/rime-data/opencc/", "644"],
+    ["../../rime-wubi/LICENSE", "usr/share/xime/rime-data/", "644"],
 ]
 recommends = "rime-data-wubi"
 

@@ -11,16 +11,15 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  # 版本号唯一来源：tag。顺带校验 Cargo.toml 已同步，并产出「含子模块」的
-  # 源码包（GitHub 自动生成的 /archive/ 包不含 rime-wubi，rpm/arch 构建依赖它）。
+  # 版本号唯一来源：tag。顺带校验 Cargo.toml 已同步，并产出源码包（不再有
+  # git 子模块；rime-wubi 方案数据在 rpm/arch 构建时由 scripts/rime-wubi.sh
+  # 按钉死版本下载，见 packaging/README.md）。
   source:
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.resolve.outputs.version }}
     steps:
       - uses: actions/checkout@v4
-        with:
-          submodules: recursive
 
       - name: Resolve version
         id: resolve
@@ -49,6 +48,7 @@ jobs:
             --exclude=./.git \
             --exclude=./.github \
             --exclude=./target \
+            --exclude=./rime-wubi \
             --transform "s|^\./|XimeChe-$VERSION/|" \
             -czf "$RUNNER_TEMP/xime-$VERSION.tar.gz" .
           mv "$RUNNER_TEMP/xime-$VERSION.tar.gz" .
@@ -85,8 +85,6 @@ jobs:
             speech_features: "--features cuda"
     steps:
       - uses: actions/checkout@v4
-        with:
-          submodules: recursive
 
       - name: Install system dependencies
         run: |
@@ -183,6 +181,10 @@ jobs:
             -p xime-speechd ${{ matrix.speech_features }}
           cp ../libximecore/target/release/xime-speechd target/release/xime-speechd
 
+      # cargo-deb 的 assets 从源码树 rime-wubi/ 收集（方案数据不再是 git 子模块）。
+      - name: Prepare rime-wubi data
+        run: ./scripts/rime-wubi.sh rime-wubi
+
       - name: Build Debian package
         # 先清空：cache 可能把上一次构建的 deb 一起恢复回来，后面 ls 会撞见两个包。
         run: |
@@ -258,8 +260,6 @@ jobs:
         run: dnf install -y --setopt=install_weak_deps=False git tar gzip
 
       - uses: actions/checkout@v4
-        with:
-          submodules: recursive
 
       - name: Install build dependencies
         run: |
@@ -281,6 +281,7 @@ jobs:
             --exclude=./.github \
             --exclude=./target \
             --exclude=./rpmbuild \
+            --exclude=./rime-wubi \
             --transform "s|^\./|XimeChe-$VERSION/|" \
             -czf "rpmbuild/SOURCES/xime-$VERSION.tar.gz" .
           rpmbuild -bb packaging/rpm/xime.spec \
@@ -312,8 +313,6 @@ jobs:
         run: pacman -Syu --noconfirm --needed git
 
       - uses: actions/checkout@v4
-        with:
-          submodules: recursive
 
       - name: Install build dependencies
         run: pacman -S --noconfirm --needed rust librime libxkbcommon libxkbcommon-x11 wayland dbus fontconfig freetype2 hicolor-icon-theme pkgconf clang

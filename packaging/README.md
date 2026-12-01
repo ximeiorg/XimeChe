@@ -16,7 +16,7 @@
 | `xime-<ver>-1.fc<N>.x86_64.rpm` | dnf / zypper | Fedora、RHEL 系、openSUSE | Fedora 容器（`rpmbuild`） |
 | `xime-<ver>-1-x86_64.pkg.tar.zst` | pacman | Arch、Manjaro、EndeavourOS | Arch 容器（`makepkg`） |
 | `xime-<ver>-x86_64-linux.tar.gz` | 手动 | 任意发行版 | ubuntu-24.04（`stage.sh`，CPU 语音） |
-| `xime-<ver>.tar.gz` | 源码 | 打包者 | 含 rime-wubi 子模块的完整源码树 |
+| `xime-<ver>.tar.gz` | 源码 | 打包者 | 完整源码树（rime-wubi 数据在构建时下载） |
 
 两个 deb 的**文件清单完全一样**，只差 `xime-speechd`（语音识别守护进程）编的是哪个
 后端，所以它们互相冲突——`apt` 会提示用哪个替换哪个，装一个就行：
@@ -26,6 +26,13 @@
 
 rpm 和 arch 都在各自的发行版容器里**从源码编译**，不是把 Ubuntu 的二进制换个壳，
 所以 glibc / 依赖关系是对的（语音守护进程目前还没进这两种包）。
+
+**方案数据（rime-wubi）**不再以 git 子模块随源码分发。所有打包路径（deb / rpm /
+Arch / 便携 tarball）在构建时都会调用 `scripts/rime-wubi.sh`：按钉死版本
+（`2.2.2-extra`）+ sha256 从 GitHub Release 下载，缓存在 `~/.cache/xime`，解压后把
+`*.yaml`、`lua/`、`opencc/`、`LICENSE` 装进 `usr/share/xime/rime-data`。升级数据只改
+那一个脚本里的版本与哈希；构建机离线时用
+`XIME_RIME_WUBI_ZIP=/path/to/rime-wubi-2.2.2-extra.zip` 指本地包。
 
 ## 安装
 
@@ -125,7 +132,8 @@ cp ../libximecore/target/release/xime-speechd target/release/
 各格式的配方（deb 直接用上面的 `build-deb.sh`，这里是它内部做的事）：
 
 ```bash
-# deb（先按上面把 xime-speechd 放好）
+# deb（先按上面把 xime-speechd 放好，并把方案数据物化到源码树）
+./scripts/rime-wubi.sh rime-wubi   # 下载/校验 rime-wubi 2.2.2-extra（有缓存）
 cargo install cargo-deb
 cargo deb -p xime                 # → xime_<ver>_amd64.deb（CPU）
 cargo deb -p xime --variant cuda  # → xime-cuda_<ver>_amd64.deb（CUDA）
@@ -154,7 +162,9 @@ CI 用 tag 作为版本号，并校验它和 `Cargo.toml` 的 `[workspace.packag
 2. `packaging/arch/PKGBUILD` 的 `pkgver`（CI 会覆盖，但仓库里要保持可读可构建）
 3. `packaging/rpm/xime.spec` 的 `Version`（同上）
 
-升级 `rime-wubi` 子模块后，还要同步 `PKGBUILD` 里的 `_rime_wubi_commit`。
+升级 rime-wubi 方案数据时，只改 `scripts/rime-wubi.sh` 顶部的 `DEFAULT_VERSION` 与
+`DEFAULT_SHA256`（取 release 附带的 `.sha256` 文件）；deb/cargo-deb、rpm、Arch、
+`install.sh`、`dev-install.sh` 共用这一处定义。
 
 ## 依赖说明
 
@@ -183,8 +193,9 @@ makepkg --printsrcinfo > .SRCINFO    # 推 AUR 前生成元数据
 
 - 依赖：`librime`、`libxkbcommon`、`wayland`（运行时 dlopen）、`dbus`、`bzip2`、
   `gcc-libs`、`hicolor-icon-theme`、`desktop-file-utils`。
-- `rime-wubi` 是 git 子模块，makepkg 不会自动初始化，`prepare()` 会单独拉取并
-  填回源码树；升级子模块后记得同步 PKGBUILD 里的 `_rime_wubi_commit`。
+- 方案数据不再是子模块：`package()` 里的 `packaging/stage.sh` 会调
+  `scripts/rime-wubi.sh` 按钉死版本 + sha256 下载（缓存在 `~/.cache/xime`）。
+  离线时 `XIME_RIME_WUBI_ZIP=/path/to/rime-wubi-2.2.2-extra.zip makepkg -si`。
 - 链接器用 GNU ld/bfd（`build()` 里显式 `-fuse-ld=bfd`）：Arch 工具链默认的 lld
   在链接 `sherpa-onnx-sys` build script（zip 的 zstd + ring 静态库）时会漏符号。
 - CI 的 Arch job 不只是打个包：它会把生成的 `.pkg.tar.zst` 装进容器，用 `ldd`

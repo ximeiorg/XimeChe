@@ -23,20 +23,15 @@ install="$pkgname.install"
 # script 时报大量 ring_core_0_17_14__* undefined reference。
 # Fedora 不受影响是因为它用 -ffat-lto-objects（fat LTO，归档含真实符号）。
 options=('!lto')
-# rime-wubi 是 git 子模块：makepkg 不会初始化子模块，这里单独拉取。
-# 升级子模块后请用 `git submodule status` 同步下面的 commit。
-_rime_wubi_commit=ae27544dd1ce4d795a3be1b791e9439d9612de15
+# 方案数据（rime-wubi 2.2.2-extra）不再是 git 子模块：package() 里的
+# packaging/stage.sh 会调 scripts/rime-wubi.sh，按钉死版本 + sha256 下载
+# （缓存在 ~/.cache/xime，校验后解压）。升级数据只需改那一个脚本里的
+# 版本与哈希。离线/打包机用本地包：
+#   XIME_RIME_WUBI_ZIP=/path/to/rime-wubi-2.2.2-extra.zip makepkg -si
 source=(
     "$pkgname::git+$url.git#tag=$pkgver"
-    "rime-wubi::git+https://github.com/kingzcheung/rime-wubi.git#commit=$_rime_wubi_commit"
 )
-sha256sums=('SKIP' 'SKIP')
-
-prepare() {
-    mkdir -p "$srcdir/$pkgname/rime-wubi"
-    cp -a "$srcdir/rime-wubi/." "$srcdir/$pkgname/rime-wubi/"
-    rm -rf "$srcdir/$pkgname/rime-wubi/.git"
-}
+sha256sums=('SKIP')
 
 build() {
     cd "$srcdir/$pkgname"

@@ -3,8 +3,10 @@
 # CI 会用 tag 覆盖 Version（rpmbuild 前 sed 改写），仓库里保持与
 # Cargo.toml 的 [workspace.package] version 一致即可。
 #
-# Source0 指向 GitHub Release 里的源码包（含 rime-wubi 子模块内容）。
-# GitHub 自动生成的 /archive/ 源码包不含子模块，不能用。
+# Source0 指向 GitHub Release 里的源码包（完整源码树）。
+# 方案数据 rime-wubi 不再是子模块：%install 里的 packaging/stage.sh 会调
+# scripts/rime-wubi.sh 按钉死版本 + sha256 下载（需要网络；离线时在 %install
+# 前导出 XIME_RIME_WUBI_ZIP=/path/to/rime-wubi-2.2.2-extra.zip）。
 #
 # 构建:
 #   sudo dnf install rpm-build cargo rust git gcc gcc-c++ make \
@@ -74,6 +76,8 @@ input-method 协议并复用 Rime 引擎，候选窗自绘。
 RUSTFLAGS="${RUSTFLAGS:-} -C link-arg=-fuse-ld=bfd" cargo build --release
 
 %install
+# stage.sh 会下载 rime-wubi 2.2.2-extra（钉版本 + sha256，缓存在 ~/.cache/xime）；
+# 方案数据生成到 %{_datadir}/xime/rime-data。
 ./packaging/stage.sh %{buildroot} %{_prefix}
 
 %post
