@@ -17,6 +17,9 @@ commit（`_rime_wubi_commit`），与发布物脱节；每个 CI checkout 都得
    `packaging/stage.sh`；RPM/Arch 经由 stage.sh）。deb 走 cargo-deb 的 assets，
    由 `packaging/build-deb.sh` 在打包前把数据物化到源码树 `rime-wubi/`
    （gitignore，不再是子模块）。
+3. **对外行为不变**：deb/rpm/Arch/便携包仍然在**构建期**把方案数据打进包里，
+   安装时不联网；Release 的源码包也内置这份数据（source job 先下载再打包）。
+   CI 对每种产物都做了「包里必须有 wubi86.schema.yaml 和 opencc/」的自检。
 3. 顺带把 `opencc/` 纳入部署：以前只装 yaml + lua，繁体转换（`s2hk` 等）实际
    缺词典。
 

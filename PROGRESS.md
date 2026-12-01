@@ -13,6 +13,10 @@
 - `install.sh` / `dev-install.sh` / `packaging/stage.sh` 全部改调这个脚本；
   `crates/xime-pack` 的 deb assets 补 `opencc/*` 与 `LICENSE`，`build-deb.sh`
   打包前把数据物化到源码树 `rime-wubi/`（已 gitignore）。
+- **打包产物行为不变**：deb/rpm/Arch/便携包仍在构建期把方案数据打进包，安装时
+  不联网；Release 源码包也内置该数据（source job 先下载再打 tarball）。CI 增加
+  产物自检：deb/便携包/rpm/arch 都必须能找到 `rime-data/wubi86.schema.yaml` 与
+  `rime-data/opencc/`。
 - 删除 `.gitmodules` 与 gitlink；CI 的 XimeChe checkout 去掉
   `submodules: recursive`；`PKGBUILD` / RPM spec 删掉子模块 commit 记录，改为
   共用脚本里的版本定义。

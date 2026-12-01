@@ -108,6 +108,9 @@ sudo apt install ./xime_*_amd64.deb
 互相冲突——装一个即可。CUDA 版需要 NVIDIA 驱动 + CUDA 12 运行时（`libcudart.so.12`
 等），细节见 [packaging/README.md](packaging/README.md)。
 
+deb / rpm / Arch / 便携包都**内置**了 rime-wubi 方案数据（打包时下载并打进包），
+安装时不需要联网；只有从源码用 `install.sh` / `dev-install.sh` 安装时才会下载。
+
 安装后重新登录 KDE Plasma。
 
 ### 开发安装

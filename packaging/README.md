@@ -27,12 +27,15 @@
 rpm 和 arch 都在各自的发行版容器里**从源码编译**，不是把 Ubuntu 的二进制换个壳，
 所以 glibc / 依赖关系是对的（语音守护进程目前还没进这两种包）。
 
-**方案数据（rime-wubi）**不再以 git 子模块随源码分发。所有打包路径（deb / rpm /
-Arch / 便携 tarball）在构建时都会调用 `scripts/rime-wubi.sh`：按钉死版本
-（`2.2.2-extra`）+ sha256 从 GitHub Release 下载，缓存在 `~/.cache/xime`，解压后把
-`*.yaml`、`lua/`、`opencc/`、`LICENSE` 装进 `usr/share/xime/rime-data`。升级数据只改
-那一个脚本里的版本与哈希；构建机离线时用
-`XIME_RIME_WUBI_ZIP=/path/to/rime-wubi-2.2.2-extra.zip` 指本地包。
+**方案数据（rime-wubi）**不再以 git 子模块随源码分发，但**打包产物照旧自带它**：
+- 所有打包路径（deb / rpm / Arch / 便携 tarball）在构建时调用
+  `scripts/rime-wubi.sh`，按钉死版本（`2.2.2-extra`）+ sha256 从 GitHub Release
+  下载（缓存 `~/.cache/xime`），解压后把 `*.yaml`、`lua/`、`opencc/`、`LICENSE`
+  装进 `usr/share/xime/rime-data`——**安装包时不再联网**。
+- GitHub Release 的**源码包**也内置这份数据（source job 先下载再打 tarball），
+  rpm/arch 从源码包构建时可直接取用。
+- 上游升级时只改 `scripts/rime-wubi.sh` 顶部的版本与哈希；构建机离线时用
+  `XIME_RIME_WUBI_ZIP=/path/to/rime-wubi-2.2.2-extra.zip` 指本地包。
 
 ## 安装
 

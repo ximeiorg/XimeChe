@@ -38,6 +38,11 @@ jobs:
           fi
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
+      # 方案数据不再是 git 子模块，但**源码包仍自带它**（与以前一致）：这里按
+      # 钉死版本下载并校验，再打进 tarball，下游 rpm/arch 离线拆包也能拿到。
+      - name: Download rime-wubi data
+        run: ./scripts/rime-wubi.sh rime-wubi
+
       - name: Create source tarball
         run: |
           VERSION="${{ steps.resolve.outputs.version }}"
@@ -48,7 +53,6 @@ jobs:
             --exclude=./.git \
             --exclude=./.github \
             --exclude=./target \
-            --exclude=./rime-wubi \
             --transform "s|^\./|XimeChe-$VERSION/|" \
             -czf "$RUNNER_TEMP/xime-$VERSION.tar.gz" .
           mv "$RUNNER_TEMP/xime-$VERSION.tar.gz" .
@@ -198,6 +202,11 @@ jobs:
           echo "== $deb"
           dpkg-deb -f "$deb" Package Version Depends Conflicts
           dpkg-deb -c "$deb" | grep -E 'usr/bin/xime-(daemon|speechd|launcher|setup)$'
+          # 方案数据必须随包（构建期下载并打进 deb），不能等安装时再取。
+          dpkg-deb -c "$deb" | grep -q 'usr/share/xime/rime-data/wubi86.schema.yaml' \
+            || { echo "::error::deb 里没有 rime-wubi 方案数据"; exit 1; }
+          dpkg-deb -c "$deb" | grep -q 'usr/share/xime/rime-data/opencc/' \
+            || { echo "::error::deb 里没有 opencc 词典"; exit 1; }
           dpkg-deb -c "$deb" | grep -q 'usr/bin/xime-speechd$' \
             || { echo "::error::deb 里没有 xime-speechd"; exit 1; }
           # 真凭实据地确认后端：ldd 认 libcudart 的才允许叫 cuda 变体。
@@ -234,6 +243,11 @@ jobs:
           ./packaging/stage.sh "$PWD/target/stage" /usr
           tar --owner=0 --group=0 --numeric-owner \
             -C target/stage -czf "xime-$VERSION-x86_64-linux.tar.gz" .
+          # 便携包同样自带方案数据。
+          tar -tzf "xime-$VERSION-x86_64-linux.tar.gz" | grep -q 'rime-data/wubi86.schema.yaml' \
+            || { echo "::error::便携包里没有 rime-wubi 方案数据"; exit 1; }
+          tar -tzf "xime-$VERSION-x86_64-linux.tar.gz" | grep -q 'rime-data/opencc/' \
+            || { echo "::error::便携包里没有 opencc 词典"; exit 1; }
 
       - name: Upload deb
         uses: actions/upload-artifact@v4
@@ -271,17 +285,21 @@ jobs:
             wayland-devel dbus-devel fontconfig-devel freetype-devel \
             clang clang-devel
 
+      - name: Download rime-wubi data
+        run: ./scripts/rime-wubi.sh rime-wubi
+
       - name: Build RPM
         run: |
           VERSION="${{ needs.source.outputs.version }}"
           sed -i "s/^Version:.*/Version:        $VERSION/" packaging/rpm/xime.spec
           mkdir -p rpmbuild/SOURCES
+          # 源码包同样自带方案数据；%install 里 stage.sh 再把它铺进 buildroot
+          # （同一份 zip 已缓存，不会重复下载）。
           tar \
             --exclude=./.git \
             --exclude=./.github \
             --exclude=./target \
             --exclude=./rpmbuild \
-            --exclude=./rime-wubi \
             --transform "s|^\./|XimeChe-$VERSION/|" \
             -czf "rpmbuild/SOURCES/xime-$VERSION.tar.gz" .
           rpmbuild -bb packaging/rpm/xime.spec \
@@ -295,6 +313,7 @@ jobs:
           ldd /usr/bin/xime-daemon
           test -f /usr/share/dbus-1/services/org.xime.Xime.service
           test -f /usr/share/xime/rime-data/wubi86.schema.yaml
+          test -f /usr/share/xime/rime-data/opencc/s2hk.json
 
       - name: Upload RPM
         uses: actions/upload-artifact@v4
@@ -323,6 +342,8 @@ jobs:
           sed -i "s/^pkgver=.*/pkgver=$VERSION/" packaging/arch/PKGBUILD
           useradd -m builder
           chown -R builder:builder "$GITHUB_WORKSPACE"
+          # package() 里的 stage.sh 会按钉死版本下载 rime-wubi 并打进包（安装时
+          # 不联网）；外层的 smoke test 会再从装好的包里确认方案数据在位。
           su builder -c "cd '$GITHUB_WORKSPACE/packaging/arch' && makepkg --nodeps --nocheck --noconfirm"
 
       # 装上验证：daemon 必须能按 rpath 找到随包分发的语音库，
@@ -336,6 +357,7 @@ jobs:
           test -x /usr/bin/xime-launcher
           test -f /usr/share/dbus-1/services/org.xime.Xime.service
           test -f /usr/share/xime/rime-data/wubi86.schema.yaml
+          test -f /usr/share/xime/rime-data/opencc/s2hk.json
 
       - name: Upload Arch package
         uses: actions/upload-artifact@v4

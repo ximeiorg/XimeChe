@@ -224,6 +224,13 @@ inspect() {
     else
         echo "  语音后端 cpu"
     fi
+    # 方案数据必须随包（构建期由 scripts/rime-wubi.sh 下载并打进 deb），
+    # 不能留到安装后再取。
+    dpkg-deb -c "$deb" | grep -q 'usr/share/xime/rime-data/wubi86.schema.yaml' ||
+        die "$deb 里没有 rime-wubi 方案数据"
+    dpkg-deb -c "$deb" | grep -q 'usr/share/xime/rime-data/opencc/' ||
+        die "$deb 里没有 opencc 词典"
+    echo "  方案数据：含 rime-wubi（yaml + opencc）"
     rm -rf "$bin"
 }
 
