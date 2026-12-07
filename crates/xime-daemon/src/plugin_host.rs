@@ -6,7 +6,7 @@ use xime_plugin::{EmojiItem, PluginManager, PluginRecord, PluginRuntime};
 
 /// 插件宿主：加载已启用插件并提供契约查询。
 ///
-/// 目录布局与设置程序一致（libximecore `xime-setup` 的 plugins_dir）：
+/// 目录布局与设置程序一致（libimedesktop `xime-setup` 的 plugins_dir）：
 /// `~/.config/<name>/plugins/`，registry.yaml 记录已安装插件。
 pub struct PluginHost {
     /// 已加载的插件运行时（key = 插件 id）。

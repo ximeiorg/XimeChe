@@ -1,5 +1,5 @@
 /target
-# Local cargo config (created by dev-install.sh for libximecore patch)
+# Local cargo config (created by dev-install.sh for libimedesktop patch)
 .cargo/config.toml
 .zcode/
 

@@ -1,10 +1,11 @@
 ## 项目概述
-一个用纯 Rust 实现一个 Linux 五笔输入法，直接对接 Wayland 和 librime，自绘 UI。
+一个用纯 Rust 实现一个 Linux 五笔输入法，直接对接 Wayland，经 libimedesktop 的 `xime-rime` 对接 librime / libxime 双引擎，自绘 UI。
 
 ## 核心原则
 - **无框架依赖**：不引入 fcitx5/ibus，不写插件，一切自行掌控。
 - **纯 Rust 实现**：主程序、状态管理、事件循环、UI 渲染全部用 Rust。
-- **直接调用 librime**：通过 `extern "C"` FFI 复用已有五笔方案和词典。
+- **双引擎、编译期二选一**：默认 `librime`（C++，经 `extern "C"` FFI）；
+  `libxime` 是纯 Rust 引擎。上层只依赖 `xime-rime` 门面，不直接碰 C API。
 - **直面 Wayland**：自行实现 `zwp_input_method_v2` 协议，仅支持 Wayland。
 - **自绘 UI**：候选窗完全自绘，不依赖系统输入法面板。
 
@@ -25,11 +26,16 @@
 
 ## 外部依赖
 
-共享基础设施来自 [libximecore](https://github.com/ximeiorg/libximecore)（本地路径 `../libximecore`）：
-- `librime-sys2` — 原始 FFI 绑定
-- `librime` — 安全 Rust 封装
+共享基础设施来自 [libimedesktop](https://github.com/ximeiorg/libimedesktop)（本地路径 `../libimedesktop`）：
+- `xime-rime` — 引擎门面，`librime` / `libxime` 后端二选一
+- `librime-sys2` — 原始 FFI 绑定（仅 librime 后端）
+- `librime` — 安全 Rust 封装（仅 librime 后端）
 - `xime-config` — 配置模型
-- `xime-setup-lib` — 设置程序 gpui 组件库（本项目的 `xime-setup` 是只含 `main.rs` 的薄壳二进制）
+- `xime-setup-lib` — 设置程序组件库（本项目的 `xime-setup` 是只含 `main.rs` 的薄壳二进制）
+
+纯 Rust 引擎 [libxime](https://github.com/ximeiorg/libxime) 由 `xime-rime` 以
+固定 rev 的 git 依赖引入；本地开发时 `.cargo/config.toml` 会把它 patch 到
+`../libxime`。
 
 数据流:
 ```
@@ -40,14 +46,17 @@ Wayland 连接 → 按键事件 → Rime → 候选词 → 提交文本
 ## 模块要点
 - **Wayland 协议层**：使用 `wayland-client` 实现 `zwp_input_method_v1`（KWin 支持），通过 `connect_from_fd()` 从 WAYLAND_SOCKET 连接。
 - **键码转换**：通过 `xkbcommon` 将 Wayland 原始键码转换为 keysym。
-- **Rime 集成**：直接调用 librime C API，配置目录 `~/.config/xime/rime/`。
+- **Rime 集成**：只经 `xime-rime` 门面（`process_key` / `get_commit` / `get_candidates` 等），配置目录 `~/.config/xime/rime/`。
 - **UI 层**：SHM buffer 自绘候选窗口，`zwp_input_panel_surface_v1.set_overlay_panel()` 定位。
 - **DBus 服务**：`org.xime.Xime.Controller` 提供 `OpenWaylandSocket(fd, display)` 方法。
 
 ## 安装与测试
 ```bash
-# 开发安装（安装到 ~/.local）
+# 开发安装（安装到 ~/.local），默认 librime 后端
 ./dev-install.sh
+
+# 纯 Rust 引擎
+XIME_ENGINE=libxime ./dev-install.sh
 
 # 系统安装（安装到 /usr）
 sudo ./install.sh
@@ -69,7 +78,7 @@ sudo ./install.sh
 ## 关键依赖
 - `wayland-client`、`wayland-protocols`、`wayland-backend`
 - `xkbcommon`
-- `librime`
+- `xime-rime`（`librime` / `libxime` feature）
 - `zbus` (DBus)
 - `nix` (mmap, fd handling)
 
@@ -91,7 +100,9 @@ sudo ./install.sh
 2. 读 DECISIONS.md 了解重要决策
 3. 跑 `cargo build --quiet && cargo fmt --all` 确认仓库处于一致状态
 4. 从 PROGRESS.md 的"下一步"部分继续工作
-5. 使用`cargo clippy --all-targets --all-features -- -D warnings` 保证代码的质量
+5. 两种后端都要过 clippy：
+   `cargo clippy --all-targets --all-features -- -D warnings`（默认组合）
+   以及 `cargo clippy --no-default-features --features libxime --all-targets -p xime-daemon -p xime-setup -- -D warnings`
 
 ## 每次会话结束前（下班打卡）
 1. 更新 PROGRESS.md

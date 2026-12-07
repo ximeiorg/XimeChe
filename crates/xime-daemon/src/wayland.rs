@@ -614,7 +614,7 @@ impl WaylandLoop {
                 }
                 Ok(DaemonCommand::ToggleMode) => {
                     debug!("ToggleMode command received");
-                    if rime.session().is_some() {
+                    if rime.is_ready() {
                         let new_ascii = rime.toggle_ascii_mode();
                         last_ascii_mode = new_ascii;
                         let tray_mode = if new_ascii {
@@ -651,14 +651,13 @@ impl WaylandLoop {
                     }
 
                     let result = rime.redeploy_with_result();
-                    let (summary, body) = match result {
-                        librime::DeployResult::Success => {
-                            ("部署完成".to_string(), "Rime 配置已重新加载".to_string())
-                        }
-                        librime::DeployResult::Failure => (
+                    let (summary, body) = if result {
+                        ("部署完成".to_string(), "Rime 配置已重新加载".to_string())
+                    } else {
+                        (
                             "部署失败".to_string(),
                             "Rime 部署返回失败，请检查 xime.log 或配置文件".to_string(),
-                        ),
+                        )
                     };
                     let handle = self.rt_handle.clone();
                     handle.spawn(async move {
@@ -1168,7 +1167,7 @@ impl WaylandLoop {
     ) {
         let modifiers = xkb.get_modifiers();
         let release_mask = if !event.pressed {
-            librime::K_RELEASE_MASK
+            xime_rime::key::K_RELEASE_MASK
         } else {
             0
         };
@@ -1188,14 +1187,13 @@ impl WaylandLoop {
                 // 模式；重新启用必须按 Rime 实际状态无条件恢复托盘并同步
                 // last_ascii_mode。否则停/启一轮后托盘永远卡在停用期的显示
                 // 上——后续按键只在 ascii 变化时才刷新托盘，纠正不了它。
-                if let Some(session) = rime.session() {
-                    if let Ok(status) = session.status() {
-                        *last_ascii_mode = status.is_ascii_mode;
-                        let tray_mode = tray_mode_for(status.is_ascii_mode);
-                        self.rt_handle.block_on(async {
-                            self.tray.set_mode(tray_mode).await;
-                        });
-                    }
+                if rime.is_ready() {
+                    let is_ascii = rime.get_ascii_mode();
+                    *last_ascii_mode = is_ascii;
+                    let tray_mode = tray_mode_for(is_ascii);
+                    self.rt_handle.block_on(async {
+                        self.tray.set_mode(tray_mode).await;
+                    });
                 }
             } else {
                 debug!("Input method disabled (Ctrl+Space)");
@@ -1367,10 +1365,9 @@ impl WaylandLoop {
         if event.pressed
             && sym.raw() == 0x3B
             && matches!(panel_state, PanelState::Closed)
-            && rime
-                .session()
-                .and_then(|s| s.status().ok())
-                .is_some_and(|st| !st.is_ascii_mode && !st.is_composing)
+            && rime.is_ready()
+            && !rime.get_ascii_mode()
+            && !rime.get_status().is_some_and(|status| status.is_composing)
         {
             // 兜底：触发前重载插件（daemon 早于插件安装启动时也能用）。
             plugin_host.reload();
@@ -1424,8 +1421,8 @@ impl WaylandLoop {
             );
         }
 
-        if let Some(session) = rime.session() {
-            let result = session.process_key(
+        if rime.is_ready() {
+            let result = rime.process_key(
                 sym.raw() as i32,
                 modifiers.effective as i32 | release_mask as i32,
             );
@@ -1436,8 +1433,8 @@ impl WaylandLoop {
             // get_input/RimeGetContext 都是全量拷贝+堆分配（每条候选各一次），
             // 兜底只对空格有意义——非空格键不做这两次拷贝。
             if sym.raw() == 0x20 {
-                let raw_input = session.get_input().map(str::to_string);
-                let num_candidates = session.context().map_or(0, |ctx| ctx.menu().num_candidates);
+                let raw_input = rime.get_input();
+                let num_candidates = rime.get_candidates().candidates.len();
                 if let Some(raw) = space_fallback_input(
                     sym.raw(),
                     &modifiers,
@@ -1447,7 +1444,7 @@ impl WaylandLoop {
                     c.commit_string(&raw);
                     let _ = c.flush();
                     plugin_host.emit_text_committed(&raw);
-                    session.clear_composition();
+                    rime.clear_composition();
                     c.clear_preedit();
                     let _ = c.flush();
                     consumed_presses.insert(event.key);
@@ -1464,18 +1461,17 @@ impl WaylandLoop {
                 }
             }
 
-            if let Ok(status) = session.status() {
-                let is_ascii = status.is_ascii_mode;
-                if is_ascii != *last_ascii_mode {
-                    *last_ascii_mode = is_ascii;
-                    let tray_mode = tray_mode_for(is_ascii);
-                    self.rt_handle.block_on(async {
-                        self.tray.set_mode(tray_mode).await;
-                    });
-                    debug!("Tray updated: ascii_mode={}", is_ascii);
-                }
-                debug!("ascii_mode={}, composing={}", is_ascii, status.is_composing);
+            let is_ascii = rime.get_ascii_mode();
+            if is_ascii != *last_ascii_mode {
+                *last_ascii_mode = is_ascii;
+                let tray_mode = tray_mode_for(is_ascii);
+                self.rt_handle.block_on(async {
+                    self.tray.set_mode(tray_mode).await;
+                });
+                debug!("Tray updated: ascii_mode={}", is_ascii);
             }
+            let composing = rime.get_status().is_some_and(|status| status.is_composing);
+            debug!("ascii_mode={}, composing={}", is_ascii, composing);
 
             // 回车键（Return / 数字键盘回车）：与其他按键一致，按 Rime 消费结果决定转发。
             // - 组合态下 Rime 吞掉回车并提交编码（result=true），不再转发，
@@ -1511,27 +1507,26 @@ impl WaylandLoop {
                 consumed_presses.remove(&event.key);
             }
 
-            if let Some(commit) = session.commit() {
-                let committed = commit.text();
-                c.commit_string(committed);
+            if let Some(committed) = rime.get_commit() {
+                c.commit_string(&committed);
                 let _ = c.flush();
                 debug!("Committed: {}", committed);
-                plugin_host.emit_text_committed(committed);
+                plugin_host.emit_text_committed(&committed);
             }
 
-            if let Some(ctx) = session.context() {
-                if let Some(p) = ctx.composition().preedit {
+            if let Some(comp) = rime.get_composition() {
+                if let Some(p) = comp.preedit.as_deref() {
                     c.set_preedit(p, p.len() as i32);
                 } else {
                     c.clear_preedit();
                 }
                 let _ = c.flush();
 
-                let menu = ctx.menu();
+                let menu = rime.get_candidates();
                 // 快捷发送编码匹配：原始输入 = preedit[..sel_start]
-                let comp = ctx.composition();
                 let raw_input = comp
                     .preedit
+                    .as_deref()
                     .and_then(|p| p.get(..comp.sel_start.min(p.len())))
                     .unwrap_or("");
                 let matched: Vec<(String, String)> = if raw_input.is_empty() {
@@ -1551,11 +1546,12 @@ impl WaylandLoop {
                 // 页内候选数必须与展示端同一钳制：candidate_count 小于页大小时，
                 // 未钳制的数会让数字键去选一个没显示出来的候选（落穿给 Rime）。
                 quick_send.rime_count = menu
-                    .num_candidates
+                    .candidates
+                    .len()
                     .min(xime_config.style.candidate_count.clamp(1, 9) as usize);
                 quick_send.highlighted = 0;
 
-                if menu.num_candidates > 0 {
+                if !menu.candidates.is_empty() {
                     let max_candidates = xime_config.style.candidate_count.clamp(1, 9) as usize;
                     let mut candidate_items: Vec<xime_ui::CandidateItem> = menu
                         .candidates
@@ -1563,10 +1559,10 @@ impl WaylandLoop {
                         .take(max_candidates)
                         .enumerate()
                         .map(|(i, x)| {
-                            let comment = x.comment.map(|c| c.to_string()).unwrap_or_default();
+                            let comment = x.comment.clone().unwrap_or_default();
                             debug!("candidate {} text='{}' comment='{}'", i, x.text, comment);
                             xime_ui::CandidateItem {
-                                text: x.text.to_string(),
+                                text: x.text.clone(),
                                 comment,
                                 index: i,
                             }
@@ -1581,8 +1577,7 @@ impl WaylandLoop {
                             index: candidate_items.len(),
                         });
                     }
-                    let highlighted_index =
-                        menu.highlighted_candidate_index.min(max_candidates - 1);
+                    let highlighted_index = menu.highlighted.min(max_candidates - 1);
                     debug!("highlighted_index={}", highlighted_index);
                     if let Err(e) =
                         c.show_candidate_window(&candidate_items, highlighted_index, theme)
@@ -1769,8 +1764,8 @@ impl WaylandLoop {
         panel_state: &mut PanelState,
         candidate_window_visible: &mut bool,
     ) {
-        if let Some(session) = rime.session() {
-            session.clear_composition();
+        if rime.is_ready() {
+            rime.clear_composition();
         }
         c.clear_preedit();
         *panel_state = PanelState::Closed;
@@ -2265,42 +2260,38 @@ impl WaylandLoop {
             c.hide_root_window();
             *ctrl_root_visible = false;
 
-            if let Some(session) = rime.session() {
-                if let Some(ctx) = session.context() {
-                    let menu = ctx.menu();
-                    if menu.num_candidates > 0 {
-                        // 与主渲染路径同一钳制：字根窗期间超配置数量的候选
-                        // 不能借恢复路径漏出来；恢复结果也要回写候选缓存，
-                        // 否则缓存与屏幕内容分叉（后续菜单重绘用旧缓存）。
-                        let max_candidates = xime_config.style.candidate_count.clamp(1, 9) as usize;
-                        let candidate_items: Vec<xime_ui::CandidateItem> = menu
-                            .candidates
-                            .iter()
-                            .take(max_candidates)
-                            .enumerate()
-                            .map(|(i, x)| {
-                                let comment = x.comment.map(|c| c.to_string()).unwrap_or_default();
-                                xime_ui::CandidateItem {
-                                    text: x.text.to_string(),
-                                    comment,
-                                    index: i,
-                                }
-                            })
-                            .collect();
-                        let highlighted_index = menu
-                            .highlighted_candidate_index
-                            .min(max_candidates.saturating_sub(1));
-                        if let Err(e) =
-                            c.show_candidate_window(&candidate_items, highlighted_index, theme)
-                        {
-                            debug!("Failed to restore candidate window: {}", e);
-                        }
-                        if let Err(e) = c.flush() {
-                            debug!("Failed to flush: {}", e);
-                        }
-                        if let Ok(mut cache) = self.candidate_cache.lock() {
-                            *cache = Some((candidate_items, highlighted_index));
-                        }
+            if rime.is_ready() {
+                let menu = rime.get_candidates();
+                if !menu.candidates.is_empty() {
+                    // 与主渲染路径同一钳制：字根窗期间超配置数量的候选
+                    // 不能借恢复路径漏出来；恢复结果也要回写候选缓存，
+                    // 否则缓存与屏幕内容分叉（后续菜单重绘用旧缓存）。
+                    let max_candidates = xime_config.style.candidate_count.clamp(1, 9) as usize;
+                    let candidate_items: Vec<xime_ui::CandidateItem> = menu
+                        .candidates
+                        .iter()
+                        .take(max_candidates)
+                        .enumerate()
+                        .map(|(i, x)| {
+                            let comment = x.comment.clone().unwrap_or_default();
+                            xime_ui::CandidateItem {
+                                text: x.text.clone(),
+                                comment,
+                                index: i,
+                            }
+                        })
+                        .collect();
+                    let highlighted_index = menu.highlighted.min(max_candidates.saturating_sub(1));
+                    if let Err(e) =
+                        c.show_candidate_window(&candidate_items, highlighted_index, theme)
+                    {
+                        debug!("Failed to restore candidate window: {}", e);
+                    }
+                    if let Err(e) = c.flush() {
+                        debug!("Failed to flush: {}", e);
+                    }
+                    if let Ok(mut cache) = self.candidate_cache.lock() {
+                        *cache = Some((candidate_items, highlighted_index));
                     }
                 }
             }
@@ -2310,20 +2301,20 @@ impl WaylandLoop {
     /// 会话重建后（词典操作/切方案）按 Rime 实际状态同步托盘中英：
     /// 新会话的 ascii_mode 回到方案默认值，不同步则托盘与实际模式背离。
     fn sync_tray_after_session_rebuild(&self, rime: &RimeEngine, last_ascii_mode: &mut bool) {
-        if let Some(session) = rime.session() {
-            if let Ok(status) = session.status() {
-                if status.is_ascii_mode != *last_ascii_mode {
-                    *last_ascii_mode = status.is_ascii_mode;
-                    let tray_mode = tray_mode_for(status.is_ascii_mode);
-                    self.rt_handle.block_on(async {
-                        self.tray.set_mode(tray_mode).await;
-                    });
-                    debug!(
-                        "Tray updated after session rebuild: ascii_mode={}",
-                        status.is_ascii_mode
-                    );
-                }
-            }
+        if !rime.is_ready() {
+            return;
+        }
+        let is_ascii = rime.get_ascii_mode();
+        if is_ascii != *last_ascii_mode {
+            *last_ascii_mode = is_ascii;
+            let tray_mode = tray_mode_for(is_ascii);
+            self.rt_handle.block_on(async {
+                self.tray.set_mode(tray_mode).await;
+            });
+            debug!(
+                "Tray updated after session rebuild: ascii_mode={}",
+                is_ascii
+            );
         }
     }
 

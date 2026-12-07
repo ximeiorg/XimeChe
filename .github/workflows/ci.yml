@@ -12,12 +12,24 @@ on:
 env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
+  # 可选：读取私有 libxime 的 PAT；public 仓可留空。
+  LIBXIME_TOKEN: ${{ secrets.LIBXIME_TOKEN }}
+  # 让 cargo 用 git CLI 拉依赖：url.<base>.insteadOf 的 token 重写才会生效。
+  CARGO_NET_GIT_FETCH_WITH_CLI: "true"
 
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
+      # libxime 目前是私有仓：默认 token 只能读本仓。任一 job 走 cargo 都会
+      # 解析到它（即使是 librime 构建，optional git 依赖也要解析），所以要么
+      # 把 libxime 设为 public，要么在仓库 secrets 里配置 LIBXIME_TOKEN
+      # （对 ximeiorg/libxime 有读权限的 PAT）。未配置时跳过，public 仓不受影响。
+      - name: Authorize private libxime (optional)
+        if: env.LIBXIME_TOKEN != ''
+        run: git config --global url."https://x-access-token:${LIBXIME_TOKEN}@github.com/".insteadOf "https://github.com/"
 
       - name: Install system dependencies
         run: |
@@ -33,11 +45,11 @@ jobs:
             libfreetype6-dev \
             pkg-config
 
-      # .cargo/config.toml 把 libximecore patch 到 ../libximecore（本地开发
-      # 工作流）；CI 上不存在该路径时 cargo 回退 Cargo.lock 锁定的旧 rev，
-      # 缺语音相关 API 会导致编译失败——检出同仓库最新 main 保持一致。
-      - name: Checkout libximecore
-        run: git clone --depth 1 https://github.com/ximeiorg/libximecore.git ../libximecore
+      # .cargo/config.toml 把 libimedesktop patch 到 ../libimedesktop（本地开发
+      # 工作流）；CI 上不存在该路径时 cargo 从 GitHub 解析 libimedesktop@main
+      # 并自行补全锁文件。clone 只用于同一 SHA 的本地 patch 场景，保持最新。
+      - name: Checkout libimedesktop
+        run: git clone --depth 1 https://github.com/ximeiorg/libimedesktop.git ../libimedesktop
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -65,6 +77,68 @@ jobs:
       - name: Run tests
         run: cargo test --release --verbose
 
+  # 纯 Rust 引擎（libxime）：与默认的 librime 构建并行验证，避免后端
+  # 只在发版时才编、坏了要等打 tag 才发现。
+  libxime:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # libxime 目前是私有仓：默认 token 只能读本仓。任一 job 走 cargo 都会
+      # 解析到它（即使是 librime 构建，optional git 依赖也要解析），所以要么
+      # 把 libxime 设为 public，要么在仓库 secrets 里配置 LIBXIME_TOKEN
+      # （对 ximeiorg/libxime 有读权限的 PAT）。未配置时跳过，public 仓不受影响。
+      - name: Authorize private libxime (optional)
+        if: env.LIBXIME_TOKEN != ''
+        run: git config --global url."https://x-access-token:${LIBXIME_TOKEN}@github.com/".insteadOf "https://github.com/"
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libdbus-1-dev \
+            libwayland-dev \
+            wayland-protocols \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libfontconfig1-dev \
+            libfreetype6-dev \
+            pkg-config
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-libxime-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-libxime-
+            ${{ runner.os }}-cargo-
+
+      - name: Build (libxime)
+        run: |
+          cargo build --release --no-default-features --features libxime \
+            -p xime-daemon -p xime-launcher -p xime-setup
+
+      # 只编过不等于没链 C++：从依赖图确认 librime 真的不在里面。
+      - name: Ensure librime stays out of the graph
+        run: |
+          if cargo tree --no-default-features --features libxime \
+              -p xime-daemon -i librime >/dev/null 2>&1; then
+            echo "::error::libxime 构建里出现了 librime"; exit 1
+          fi
+          echo "依赖图里没有 librime"
+
+      - name: Clippy (libxime)
+        run: |
+          cargo clippy --release --no-default-features --features libxime \
+            --all-targets -p xime-daemon -p xime-setup -- -D warnings
+
   # 安装包：把 CPU 版 .deb 打出来挂在本次 run 的 artifacts 上。
   #
   # 为什么不复用 build job：打包要多装 cargo-deb、多编一遍 CPU 版 speechd，
@@ -77,8 +151,21 @@ jobs:
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        # 推送后只出 CPU 版，但两种引擎各出一个，方便直接试用 libxime。
+        engine: [librime, libxime]
     steps:
       - uses: actions/checkout@v4
+
+      # libxime 目前是私有仓：默认 token 只能读本仓。任一 job 走 cargo 都会
+      # 解析到它（即使是 librime 构建，optional git 依赖也要解析），所以要么
+      # 把 libxime 设为 public，要么在仓库 secrets 里配置 LIBXIME_TOKEN
+      # （对 ximeiorg/libxime 有读权限的 PAT）。未配置时跳过，public 仓不受影响。
+      - name: Authorize private libxime (optional)
+        if: env.LIBXIME_TOKEN != ''
+        run: git config --global url."https://x-access-token:${LIBXIME_TOKEN}@github.com/".insteadOf "https://github.com/"
 
       - name: Install system dependencies
         run: |
@@ -108,11 +195,11 @@ jobs:
       # 让 librime-sys2 编得出 C++ 库，白花几分钟。
       #
       # 现状：主程序按 Cargo.toml 的 git 依赖解析（与上面 build job 完全同一条路，
-      # 已被反复验证），speechd 用这份 clone 的独立工作区编，两边都取 libximecore
+      # 已被反复验证），speechd 用这份 clone 的独立工作区编，两边都取 libimedesktop
       # main 的 HEAD。speechd 只依赖 xime-speech-service、不碰 librime，所以
       # --depth 1 不带子模块足够。
-      - name: Checkout libximecore
-        run: git clone --depth 1 https://github.com/ximeiorg/libximecore.git ../libximecore
+      - name: Checkout libimedesktop
+        run: git clone --depth 1 https://github.com/ximeiorg/libimedesktop.git ../libimedesktop
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -124,7 +211,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-            ../libximecore/target
+            ../libimedesktop/target
           key: ${{ runner.os }}-cargo-deb-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
             ${{ runner.os }}-cargo-deb-
@@ -143,18 +230,23 @@ jobs:
       # 一个入口把「主程序 + CPU 版 speechd + cargo deb + 包内容自查」全做掉。
       # 逻辑只维护 packaging/build-deb.sh 一份，CI 与本地不会走偏；自查那步会
       # 解开包确认 usr/bin 下四个二进制齐全、speechd 不是 CUDA 版。
-      - name: Build CPU deb
-        run: ./packaging/build-deb.sh cpu
+      - name: Build CPU deb (${{ matrix.engine }})
+        run: |
+          if [ "${{ matrix.engine }}" = "libxime" ]; then
+            ./packaging/build-deb.sh libxime
+          else
+            ./packaging/build-deb.sh cpu
+          fi
 
       - name: Upload deb
         uses: actions/upload-artifact@v4
         with:
-          name: xime-${{ steps.version.outputs.version }}-amd64.deb
+          name: xime-${{ steps.version.outputs.version }}-${{ matrix.engine }}-amd64.deb
           path: target/deb-out/*.deb
           if-no-files-found: error
           retention-days: 14
 
-  # 语音引擎的 CUDA 后端只在 release 里用到，但它的代码在 libximecore：
+  # 语音引擎的 CUDA 后端只在 release 里用到，但它的代码在 libimedesktop：
   # feature 名改了、candle 升了、kernel 编译方式变了，都要等到打 tag 才发现，
   # 那时已经来不及。这个 job 每次 push/PR 就按 release 的同款工具链
   # （CUDA 12.6 + gcc-12）编一遍 speechd，并用 cuobjdump 确认 kernel 真进了
@@ -169,6 +261,14 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+
+      # libxime 目前是私有仓：默认 token 只能读本仓。任一 job 走 cargo 都会
+      # 解析到它（即使是 librime 构建，optional git 依赖也要解析），所以要么
+      # 把 libxime 设为 public，要么在仓库 secrets 里配置 LIBXIME_TOKEN
+      # （对 ximeiorg/libxime 有读权限的 PAT）。未配置时跳过，public 仓不受影响。
+      - name: Authorize private libxime (optional)
+        if: env.LIBXIME_TOKEN != ''
+        run: git config --global url."https://x-access-token:${LIBXIME_TOKEN}@github.com/".insteadOf "https://github.com/"
 
       # 只编 speechd 也要装 librime-dev：xime-speechd → xime-config → librime
       # （xime-config 的 rime_deploy.rs 用了 librime），链接期会带 `-lrime`。
@@ -209,13 +309,13 @@ jobs:
           nvcc --version
           echo "CUDA_HOME=${CUDA_HOME:-/usr/local/cuda}"
 
-      - name: Checkout libximecore
-        run: git clone --depth 1 https://github.com/ximeiorg/libximecore.git ../libximecore
+      - name: Checkout libimedesktop
+        run: git clone --depth 1 https://github.com/ximeiorg/libimedesktop.git ../libimedesktop
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
-      # 缓存 key 不含 libximecore 的锁文件（在 workspace 外，hashFiles 取不到）。
+      # 缓存 key 不含 libimedesktop 的锁文件（在 workspace 外，hashFiles 取不到）。
       # 固定 key 的代价只是「命中旧缓存、增量重编变动的 crate」，比每次从零
       # 编 candle kernel 便宜得多。
       - name: Cache cargo registry
@@ -224,7 +324,7 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            ../libximecore/target
+            ../libimedesktop/target
           key: cuda-speech-${{ runner.os }}-v1
           restore-keys: |
             cuda-speech-${{ runner.os }}-
@@ -235,9 +335,9 @@ jobs:
           NVCC_CCBIN: /usr/bin/g++-12
         run: |
           cargo build --release \
-            --manifest-path ../libximecore/Cargo.toml \
+            --manifest-path ../libimedesktop/Cargo.toml \
             -p xime-speechd --features cuda
-          BIN=../libximecore/target/release/xime-speechd
+          BIN=../libimedesktop/target/release/xime-speechd
 
           # 1) 确实链到了 CUDA 运行时（动态链接，编译期不需要 GPU）
           ldd "$BIN" | grep -q libcudart \

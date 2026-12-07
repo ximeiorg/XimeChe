@@ -13,25 +13,31 @@ members = [
 ]
 
 [workspace.package]
-version = "0.4.1"
+version = "0.4.2"
 edition = "2021"
 authors = ["Kor1 <kingzcheung@gmail.com>"]
 license = "GPL-3.0-or-later"
 repository = "https://github.com/ximeiorg/XimeChe"
 
 [workspace.dependencies]
-# libximecore — shared crates (git dep, patched to local for development)
-librime = { git = "https://github.com/ximeiorg/libximecore.git", package = "librime" }
-xime-config = { git = "https://github.com/ximeiorg/libximecore.git", package = "xime-config" }
-xime-setup-lib = { git = "https://github.com/ximeiorg/libximecore.git", package = "xime-setup-lib" }
-xime-plugin = { git = "https://github.com/ximeiorg/libximecore.git", package = "xime-plugin" }
+# libimedesktop — shared crates (git dep, patched to local for development)
+#
+# 引擎后端二选一（见 libimedesktop 的 xime-rime）：
+#   - `librime`（默认）：C++ librime 的安全绑定；
+#   - `libxime`：纯 Rust 引擎（../libxime）。
+# 这里统一关掉默认 feature，由各 crate 自己的 `librime` / `libxime`
+# feature 选择；否则 feature 合并后两种后端会同时编进来。
+xime-config = { git = "https://github.com/ximeiorg/libimedesktop.git", package = "xime-config", default-features = false }
+xime-rime = { git = "https://github.com/ximeiorg/libimedesktop.git", package = "xime-rime", default-features = false }
+xime-setup-lib = { git = "https://github.com/ximeiorg/libimedesktop.git", package = "xime-setup-lib", default-features = false }
+xime-plugin = { git = "https://github.com/ximeiorg/libimedesktop.git", package = "xime-plugin" }
 # 语音识别的**客户端**半（protocol + socket transport）。必须关掉默认 feature：
 # 默认的 `server` 会把 candle 与 cpal 链进输入法进程，那是 speechd 的活。
-xime-speech-service = { git = "https://github.com/ximeiorg/libximecore.git", package = "xime-speech-service", default-features = false }
-# 跨设备剪贴板 P2P 传输层。rev 必须与 libximecore 里 xime-setup-lib 的
+xime-speech-service = { git = "https://github.com/ximeiorg/libimedesktop.git", package = "xime-speech-service", default-features = false }
+# 跨设备剪贴板 P2P 传输层。rev 必须与 libimedesktop 里 xime-setup-lib 的
 # optional 依赖一致，否则同一仓会解析出两份 git 源。
 # db9dbc8：已配对设备存储移出协议库（宿主用 xime.db 的 p2p_peers 表），
-# 配对发现改用独立端口。rev 必须与 libximecore 里 xime-setup-lib 的 optional
+# 配对发现改用独立端口。rev 必须与 libimedesktop 里 xime-setup-lib 的 optional
 # 依赖一致，否则同一仓会解析出两份 git 源。
 xime-p2p = { git = "https://github.com/ximeiorg/libximep2p.git", rev = "db9dbc8f8d5b77d53d746524bf30cb0a8c05317b" }
 
@@ -40,7 +46,7 @@ xime-wayland = { path = "crates/xime-wayland" }
 xime-xkb = { path = "crates/xime-xkb" }
 xime-ui = { path = "crates/xime-ui" }
 xime-tray = { path = "crates/xime-tray" }
-xime-clipboard = { path = "crates/xime-clipboard" }
+xime-clipboard = { path = "crates/xime-clipboard", default-features = false }
 
 thiserror = "2.0.21"
 once_cell = "1.17"

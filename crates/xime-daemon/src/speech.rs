@@ -3,7 +3,7 @@
 //! 为什么不把模型放进输入法进程：语音模型动辄 1–2 GB（Qwen3-ASR-0.6B 与
 //! Fun-ASR-Nano 都是 1.9 GB），常驻等于永不还内存；推理崩了不能连累打字；
 //! 麦克风授权也该落在真正录音的那个进程上。
-//! 这三条是 libximecore `xime-speech-service` 的设计前提，本模块顺着接管：
+//! 这三条是 libimedesktop `xime-speech-service` 的设计前提，本模块顺着接管：
 //!
 //! ```text
 //! wayland 线程 ──命令──► worker 线程 ──JSON 行/socket──► xime-speechd

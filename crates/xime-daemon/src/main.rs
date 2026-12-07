@@ -118,6 +118,7 @@ fn main() -> anyhow::Result<()> {
         tagline: "基于 Rime 引擎的五笔输入法",
         homepage: "https://github.com/ximeiorg/XimeChe",
         config_dir_name: "xime",
+        data_dir_name: "xime",
         config_file_base: "xime",
         distribution_name: "XimeChe",
         distribution_code_name: "ximeche",
@@ -166,7 +167,7 @@ fn main() -> anyhow::Result<()> {
 
         let (command_tx, command_rx) = mpsc::channel();
 
-        // 剪贴板/快捷发送存储（libximecore 统一库 xime.db，与设置程序同一张表）
+        // 剪贴板/快捷发送存储（libimedesktop 统一库 xime.db，与设置程序同一张表）
         // + 系统剪贴板监听 + 剪贴板同步桥（独立线程避免网络阻塞按键）。
         let clipboard_store = xime_clipboard::store::init();
         let (sync_tx, sync_rx) = mpsc::channel();

@@ -16,7 +16,7 @@
 ## 特性
 
 - 基于 Wayland `zwp_input_method_v1` 协议实现，直接对接 KWin
-- librime 集成，复用现有五笔/拼音方案和词典
+- 双引擎：默认 C++ **librime**，可切纯 Rust **libxime**（编译期 feature，二选一）
 - 自绘候选窗 UI，纯 Rust 渲染
 - 系统托盘 + 独立设置界面（Iced），支持动态切换输入方案
 - 仅使用 `rime-wubi` 方案（安装时从 release 下载，不混入系统 librime-data 内置方案）
@@ -48,7 +48,7 @@ xime-wayland/
 │   ├── xime-tray/        # 系统托盘 (StatusNotifierItem + DBusMenu)
 │   ├── xime-daemon/      # 守护进程（DBus 服务 + Rime + Wayland）
 │   ├── xime-launcher/    # KWin 入口（传递 WAYLAND_SOCKET fd）
-│   ├── xime-setup/       # 设置界面薄壳二进制（Iced，依赖 libximecore）
+│   ├── xime-setup/       # 设置界面薄壳二进制（Iced，依赖 libimedesktop）
 │   └── xime-pack/        # Debian 打包配置
 ├── resources/
 │   ├── dbus/             # DBus 服务文件
@@ -58,11 +58,16 @@ xime-wayland/
 └── dev-install.sh        # 开发安装脚本
 ```
 
-共享基础设施来自 [libximecore](https://github.com/ximeiorg/libximecore)（git 依赖，本地开发时通过 `.cargo/config.toml` patch）：
+共享基础设施来自 [libimedesktop](https://github.com/ximeiorg/libimedesktop)（git 依赖，本地开发时通过 `.cargo/config.toml` patch）：
 
-- `librime-sys2` / `librime` — librime FFI 绑定与安全封装
+- `xime-rime` — 引擎统一门面：`librime` / `libxime` 两套后端，同一个 `RimeEngine`
+- `librime-sys2` / `librime` — C++ librime FFI 绑定与安全封装（仅 librime 后端）
 - `xime-config` — 配置模型与 Rime 部署（Rime 数据目录由应用注入）
 - `xime-setup-lib` — 设置界面组件（Iced）
+
+纯 Rust 引擎 [libxime](https://github.com/ximeiorg/libxime) 由 `xime-rime`
+以固定 rev 的 git 依赖引入；本地开发时同样用 `.cargo/config.toml` patch 到
+`../libxime`。
 
 数据流：
 
@@ -75,7 +80,7 @@ Wayland 连接 → 按键事件 → Rime → 候选词 → 提交文本
 
 ### 系统依赖
 
-- `librime` (>= 1.8) - Rime 输入法引擎
+- `librime` (>= 1.8) - Rime 输入法引擎（**仅默认后端需要**；libxime 版不需要）
 - `libxkbcommon` (>= 1.0) - 键盘布局处理
 - 安装脚本（`install.sh` / `dev-install.sh`）还需要 `curl` 或 `wget` 下载
   rime-wubi 方案包，以及 `unzip` / `bsdtar` / `python3` 之一解压
@@ -98,15 +103,17 @@ sudo apt install librime-dev libxkbcommon-dev
 ### 从 Debian 包安装
 
 ```bash
-# 有 NVIDIA 显卡：CUDA 版语音引擎（逐字上屏，延迟低一个量级）
-sudo apt install ./xime-cuda_*_amd64.deb
-# 没有独显：纯 CPU 版（句级上屏）
-sudo apt install ./xime_*_amd64.deb
+# 四个包二选一维度：引擎（librime / libxime）× 语音后端（CPU / CUDA）
+sudo apt install ./xime_*_amd64.deb               # librime + CPU
+sudo apt install ./xime-cuda_*_amd64.deb          # librime + CUDA
+sudo apt install ./xime-libxime_*_amd64.deb       # 纯 Rust 引擎 + CPU
+sudo apt install ./xime-libxime-cuda_*_amd64.deb  # 纯 Rust 引擎 + CUDA
 ```
 
-两个包的文件清单完全一样，只差语音识别守护进程 `xime-speechd` 的后端，所以
-互相冲突——装一个即可。CUDA 版需要 NVIDIA 驱动 + CUDA 12 运行时（`libcudart.so.12`
-等），细节见 [packaging/README.md](packaging/README.md)。
+四个包的文件清单完全一样，只差引擎与语音识别守护进程 `xime-speechd` 的后端，
+所以互相冲突——装一个即可。`libxime` 版不链接 C++ librime，Depends 里也没有
+`librime1`。CUDA 版需要 NVIDIA 驱动 + CUDA 12 运行时（`libcudart.so.12` 等），
+细节见 [packaging/README.md](packaging/README.md)。
 
 deb / rpm / Arch / 便携包都**内置**了 rime-wubi 方案数据（打包时下载并打进包），
 安装时不需要联网；只有从源码用 `install.sh` / `dev-install.sh` 安装时才会下载。
@@ -154,15 +161,43 @@ sudo apt install -y \
 
 ## 构建
 
+默认后端（librime）：
+
 ```bash
-cargo build --release
+cargo build --release -p xime-daemon -p xime-launcher -p xime-setup
 ```
+
+纯 Rust 后端（libxime，不链接 librime）：
+
+```bash
+cargo build --release --no-default-features --features libxime \
+  -p xime-daemon -p xime-launcher -p xime-setup
+```
+
+> `xime-daemon` 与 `xime-setup` 必须用**同一个**引擎 feature 构建：两者
+> 读写同一份 `~/.config/xime/rime`，后端混用时部署产物（`.table.bin` 等）
+> 格式不同。打包脚本与 `dev-install.sh` 已经按同一引擎成对构建。
+
+`dev-install.sh` 用环境变量选择：
+
+```bash
+XIME_ENGINE=libxime ./dev-install.sh
+```
+
+> `ximeiorg/libxime` 目前是私有仓。本机开发用 `.cargo/config.toml` patch 到
+> `../libxime`；CI / 打包机要么把它设为 public，要么在仓库 secrets 里配置
+> `LIBXIME_TOKEN`（对 libxime 有读权限的 PAT），workflow 会自动配置 git 的
+> URL 重写。
 
 ### 构建 Debian 包
 
 ```bash
-./packaging/build-deb.sh          # CPU + CUDA 两个包，自动处理 CUDA toolkit 与架构
-./packaging/build-deb.sh cpu      # 只要 CPU 版
+./packaging/build-deb.sh              # 默认 librime 的 CPU + CUDA
+./packaging/build-deb.sh all          # 四个变体
+./packaging/build-deb.sh cpu          # librime + CPU
+./packaging/build-deb.sh cuda         # librime + CUDA
+./packaging/build-deb.sh libxime      # libxime + CPU
+./packaging/build-deb.sh libxime-cuda # libxime + CUDA
 ```
 
 等价的展开步骤（自己控制每一步时用）：
@@ -170,12 +205,15 @@ cargo build --release
 ```bash
 # 先把语音守护进程编好放进 target/release（见 packaging/README.md）
 cargo install cargo-deb
-cargo deb -p xime                 # → target/debian/xime_<ver>_amd64.deb
-cargo deb -p xime --variant cuda  # → target/debian/xime-cuda_<ver>_amd64.deb
+cargo deb -p xime                     # → xime_<ver>_amd64.deb
+cargo deb -p xime --variant cuda      # → xime-cuda_<ver>_amd64.deb
+cargo deb -p xime --variant libxime   # → xime-libxime_<ver>_amd64.deb
+cargo deb -p xime --variant libxime-cuda
 ```
 
 不想本地编的话，在 Actions 里手动跑一次 Release workflow（不用打 tag），
-跑完从那次运行的 Artifacts 里下 `xime-deb-cpu` / `xime-deb-cuda`。
+跑完从那次运行的 Artifacts 里下四个 deb、两个便携包（librime / libxime）
+以及两种引擎的 rpm / Arch 包。
 
 ## 运行
 

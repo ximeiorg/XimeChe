@@ -1,9 +1,13 @@
 #!/usr/bin/env bash
-# 本地打 .deb：CPU / CUDA 两个变体，步骤与 .github/workflows/release.yml 等价。
+# 本地打 .deb：引擎（librime / libxime）× 语音后端（CPU / CUDA）四个变体，
+# 步骤与 .github/workflows/release.yml 等价。
 #
-#   ./packaging/build-deb.sh              # 两个都打
-#   ./packaging/build-deb.sh cpu          # 只打 CPU 版
-#   ./packaging/build-deb.sh cuda         # 只打 CUDA 版
+#   ./packaging/build-deb.sh              # 默认 librime 的 CPU + CUDA
+#   ./packaging/build-deb.sh all          # 四个都打
+#   ./packaging/build-deb.sh cpu          # librime + CPU 语音
+#   ./packaging/build-deb.sh cuda         # librime + CUDA 语音
+#   ./packaging/build-deb.sh libxime      # 纯 Rust 引擎 + CPU 语音
+#   ./packaging/build-deb.sh libxime-cuda # 纯 Rust 引擎 + CUDA 语音
 #
 # 产物落在 cargo 的 target 目录下的 debian/（见脚本结尾的路径输出）。
 # 编 CUDA 不需要 GPU，但需要 CUDA toolkit；没有 nvidia-smi 时必须自己给
@@ -28,8 +32,8 @@ cd "$REPO"
 
 VARIANT=${1:-both}
 case "$VARIANT" in
-    cpu|cuda|both) ;;
-    *) echo "用法: $0 [cpu|cuda|both]" >&2; exit 2 ;;
+    cpu|cuda|libxime|libxime-cuda|both|all) ;;
+    *) echo "用法: $0 [cpu|cuda|libxime|libxime-cuda|both|all]" >&2; exit 2 ;;
 esac
 
 die() { echo "错误: $*" >&2; exit 1; }
@@ -44,10 +48,21 @@ TARGET_DIR=$(cargo metadata --format-version 1 --no-deps 2>/dev/null \
     | sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p')
 [ -n "$TARGET_DIR" ] || die "取不到 cargo 的 target_directory"
 
-LIBCORE=$(cd ../libximecore 2>/dev/null && pwd) || \
-    die "找不到 ../libximecore（.cargo/config.toml 里 patch 的本地路径），先 clone 到同级目录"
+LIBCORE=$(cd ../libimedesktop 2>/dev/null && pwd) || \
+    die "找不到 ../libimedesktop（.cargo/config.toml 里 patch 的本地路径），先 clone 到同级目录"
 [ -f "$LIBCORE/crates/xime-speechd/Cargo.toml" ] || \
     die "$LIBCORE 里没有 crates/xime-speechd"
+
+# 本机同时有 ../libxime 时，把它 patch 给「独立 workspace」的 speechd 构建：
+# XimeChe 自己的 .cargo/config.toml patch 不会作用于 --manifest-path 指向的
+# libimedesktop 工作区。CI / 打包机没有相邻的 libxime，走 git rev + token。
+LIBXIME_PATCH=()
+if [ -d "$REPO/../libxime/crates/api" ]; then
+    LIBXIME_PATCH=(
+        --config 'patch."https://github.com/ximeiorg/libxime".api.path="../libxime/crates/api"'
+        --config 'patch."https://github.com/ximeiorg/libxime".config.path="../libxime/crates/config"'
+    )
+fi
 
 # ── CUDA 环境 ────────────────────────────────────────────────────────────
 # 只编译，不需要 GPU；但必须有 nvcc，且要告诉 candle 编给哪个架构。
@@ -164,17 +179,37 @@ cuda_env() {
     fi
 }
 
-# 编译并安装语音守护进程（两个变体共用一个文件名，放哪个进包就出哪个变体）
+# 编译主程序。引擎是编译期 feature：libxime 版本整条依赖链都不含 librime。
+build_main() {
+    local engine=$1
+    if [ "$engine" = libxime ]; then
+        cargo build --release --no-default-features --features libxime \
+            "${LIBXIME_PATCH[@]}" -p xime-daemon -p xime-launcher -p xime-setup
+    else
+        cargo build --release "${LIBXIME_PATCH[@]}" \
+            -p xime-daemon -p xime-launcher -p xime-setup
+    fi
+}
+
+# 编译并安装语音守护进程（四个变体共用一个文件名，放哪个进包就出哪个变体）
 build_speechd() {
-    local backend=$1 speech_target
+    local backend=$1 engine=$2 speech_target
+    local features=()
     if [ "$backend" = cuda ]; then
         cuda_env
-        cargo build --release --manifest-path "$LIBCORE/Cargo.toml" \
-            -p xime-speechd --features cuda
-    else
-        cargo build --release --manifest-path "$LIBCORE/Cargo.toml" -p xime-speechd
+        features+=(--features cuda)
     fi
-    # 全局 ~/.cargo/config.toml 可能设了 build.target-dir，本仓库和 libximecore
+    if [ "$engine" = libxime ]; then
+        # 默认 feature 是 librime，必须整个关掉；cuda 是增量 feature。
+        if [ "$backend" = cuda ]; then
+            features=(--no-default-features --features libxime,cuda)
+        else
+            features=(--no-default-features --features libxime)
+        fi
+    fi
+    cargo build --release --manifest-path "$LIBCORE/Cargo.toml" \
+        "${LIBXIME_PATCH[@]}" -p xime-speechd "${features[@]}"
+    # 全局 ~/.cargo/config.toml 可能设了 build.target-dir，本仓库和 libimedesktop
     # 就共用一个 target 了——所以每棵树都要各自问 cargo，不能写死 <repo>/target。
     speech_target=$(cargo metadata --format-version 1 --no-deps \
         --manifest-path "$LIBCORE/Cargo.toml" 2>/dev/null \
@@ -191,7 +226,7 @@ build_speechd() {
 }
 
 inspect() {
-    local deb=$1 backend=$2
+    local deb=$1 backend=$2 engine=$3
     local bin
     bin=$(mktemp -d)
     dpkg-deb -x "$deb" "$bin" 2>/dev/null || die "解不开 $deb"
@@ -215,7 +250,7 @@ inspect() {
             # 提示里别写死某个小版本：本机装的是 12.6 还是 12.8 都可能，
             # release 只认 12.x 这条线。
             local suggest
-            suggest=$(ls -d /usr/local/cuda-12.* 2>/dev/null | sort -V | tail -1)
+            suggest=$( { ls -d /usr/local/cuda-12.* 2>/dev/null || true; } | sort -V | tail -1)
             echo "  提示：本包基于 CUDA ${runtime}.x，与 release 的 CUDA 12.x 包不通用；" \
                  "要与 release 对齐就 CUDA_HOME=${suggest:-/usr/local/cuda-12.6} $0 cuda"
         fi
@@ -226,16 +261,41 @@ inspect() {
     fi
     # 方案数据必须随包（构建期由 scripts/rime-wubi.sh 下载并打进 deb），
     # 不能留到安装后再取。
-    dpkg-deb -c "$deb" | grep -q 'usr/share/xime/rime-data/wubi86.schema.yaml' ||
+    #
+    # 先把清单落到文件再 grep：脚本开了 pipefail，`dpkg-deb -c | grep -q`
+    # 命中后 grep 提前退出，dpkg-deb 的 tar 收到 SIGPIPE（"标准输出: 写错误"，
+    # 退出码 2）会让整条管道判失败。
+    local listing="$bin/.contents"
+    dpkg-deb -c "$deb" >"$listing" 2>/dev/null || die "读不出 $deb 的文件清单"
+    grep -q 'usr/share/xime/rime-data/wubi86.schema.yaml' "$listing" ||
         die "$deb 里没有 rime-wubi 方案数据"
-    dpkg-deb -c "$deb" | grep -q 'usr/share/xime/rime-data/opencc/' ||
+    grep -q 'usr/share/xime/rime-data/opencc/' "$listing" ||
         die "$deb 里没有 opencc 词典"
     echo "  方案数据：含 rime-wubi（yaml + opencc）"
+
+    # 引擎自证：libxime 版不能链接 librime，Depends 也不能带 librime1；
+    # librime 版反过来必须带上。检查的是打进包里的二进制本身，防止
+    # 「拿旧产物重新打包」把两种引擎混在一起。
+    if [ "$engine" = libxime ]; then
+        if ldd "$bin/usr/bin/xime-daemon" 2>/dev/null | grep -q 'librime'; then
+            die "$deb 是 libxime 变体，但 xime-daemon 链接了 librime"
+        fi
+        if ldd "$bin/usr/bin/xime-speechd" 2>/dev/null | grep -q 'librime'; then
+            die "$deb 是 libxime 变体，但 xime-speechd 链接了 librime"
+        fi
+        if ldd "$bin/usr/bin/xime-setup" 2>/dev/null | grep -q 'librime'; then
+            die "$deb 是 libxime 变体，但 xime-setup 链接了 librime"
+        fi
+        dpkg-deb -f "$deb" Depends | grep -q 'librime' && \
+            die "$deb 是 libxime 变体，Depends 里不该有 librime"
+        echo "  引擎后端：libxime（无 librime 依赖）"
+    else
+        dpkg-deb -f "$deb" Depends | grep -q 'librime1' || \
+            die "$deb 是 librime 变体，Depends 里缺少 librime1"
+        echo "  引擎后端：librime"
+    fi
     rm -rf "$bin"
 }
-
-say "构建主程序（xime-daemon / launcher / setup）"
-cargo build --release
 
 # cargo-deb 的 assets 从源码树 rime-wubi/ 收集（见 crates/xime-pack/Cargo.toml）。
 # 先按钉死版本下载/校验并物化；有缓存时不会重复下载，离线时用
@@ -243,37 +303,42 @@ cargo build --release
 say "准备 rime-wubi 方案数据"
 "$REPO/scripts/rime-wubi.sh" "$REPO/rime-wubi"
 
+case "$VARIANT" in
+    both) VARIANTS=(cpu cuda) ;;
+    all)  VARIANTS=(cpu cuda libxime libxime-cuda) ;;
+    *)    VARIANTS=("$VARIANT") ;;
+esac
+
 DEBS=()
-# 两个变体都写在 target/debian 下同一个位置，打第二个前必须清空；先把成果
-# 挪到独立目录，否则 CPU 包会被下一次 rm -rf 删掉。
+# 四个变体都写在 target/debian 下同一个位置，打下一个前必须清空；先把成果
+# 挪到独立目录，否则会被下一次 rm -rf 删掉。
 OUT="$TARGET_DIR/deb-out"
 mkdir -p "$OUT"
 
-if [ "$VARIANT" = cpu ] || [ "$VARIANT" = both ]; then
-    say "打 CPU 版 deb"
-    build_speechd cpu
-    rm -rf "$TARGET_DIR/debian"
-    cargo deb -p xime --no-build
-    deb="$OUT/$(basename "$(ls "$TARGET_DIR"/debian/xime_*_amd64.deb)")"
-    cp "$(ls "$TARGET_DIR"/debian/xime_*_amd64.deb)" "$deb"
-    inspect "$deb" cpu
-    DEBS+=("$deb")
-fi
+# 变体 → (引擎, 语音后端, cargo-deb 参数, 包名 glob)
+for variant in "${VARIANTS[@]}"; do
+    case "$variant" in
+        cpu)          engine=librime; backend=cpu;  deb_args=();                       glob='xime_*_amd64.deb' ;;
+        cuda)         engine=librime; backend=cuda; deb_args=(--variant cuda);         glob='xime-cuda_*_amd64.deb' ;;
+        libxime)      engine=libxime; backend=cpu;  deb_args=(--variant libxime);      glob='xime-libxime_*_amd64.deb' ;;
+        libxime-cuda) engine=libxime; backend=cuda; deb_args=(--variant libxime-cuda); glob='xime-libxime-cuda_*_amd64.deb' ;;
+    esac
 
-if [ "$VARIANT" = cuda ] || [ "$VARIANT" = both ]; then
-    say "打 CUDA 版 deb"
-    build_speechd cuda
+    say "打 ${variant} 版 deb（引擎 ${engine}，语音 ${backend}）"
+    build_main "$engine"
+    build_speechd "$backend" "$engine"
     rm -rf "$TARGET_DIR/debian"
-    cargo deb -p xime --no-build --variant cuda
-    deb="$OUT/$(basename "$(ls "$TARGET_DIR"/debian/xime-cuda_*_amd64.deb)")"
-    cp "$(ls "$TARGET_DIR"/debian/xime-cuda_*_amd64.deb)" "$deb"
-    inspect "$deb" cuda
+    cargo deb -p xime --no-build "${deb_args[@]}"
+    src=$(ls "$TARGET_DIR"/debian/$glob)
+    deb="$OUT/$(basename "$src")"
+    cp "$src" "$deb"
+    inspect "$deb" "$backend" "$engine"
     DEBS+=("$deb")
-fi
+done
 
 say "完成"
 for deb in "${DEBS[@]}"; do
     printf '  %-52s %s\n' "$deb" "$(du -h "$deb" | cut -f1)"
 done
 echo
-echo "安装：sudo apt install ${DEBS[*]}（两个包互斥，装第二个会替换第一个）"
+echo "安装：sudo apt install <其中一个 deb>（四个包互斥，会互相替换）"

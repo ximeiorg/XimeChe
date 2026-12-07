@@ -1,5 +1,56 @@
 # XimeChe（曦码·澈输入法）重要决策
 
+## 2026-12-07: 跟 libimedesktop / libxime：双引擎与四变体打包
+
+**问题**：`libximecore` 已改名 [libimedesktop](https://github.com/ximeiorg/libimedesktop)，
+并新增纯 Rust 引擎 [libxime](https://github.com/ximeiorg/libxime)。libimedesktop
+的 `xime-rime` 提供 `librime` / `libxime` 两个 feature 和统一门面，但本仓仍直接
+依赖 `librime` crate、打包也只有 CPU/CUDA 两个变体；同时 `libximecore` 的路径/URL
+散落在 Cargo、CI、脚本和文档里。
+
+**决策**：
+
+1. **daemon 不再直接依赖 librime**。`crates/xime-daemon/src/rime.rs` 改成
+   `xime-rime::RimeEngine` 的薄包装（初始化失败仍退化为「无引擎」但进程存活），
+   `wayland.rs` 的会话调用改走门面（`process_key` / `get_commit` /
+   `get_candidates` / `get_composition` / `get_status` / `clear_composition`）。
+   方案列表改用 `get_schema_list`，不再依赖 levers 的 `SwitcherSettings`。
+2. **feature 二选一**：`xime-daemon` / `xime-setup` / `xime-clipboard` / `xime-pack`
+   各自声明 `default = ["librime"]` 与 `libxime`，并向上游同名 feature 转发。
+   workspace 的 `xime-config` / `xime-rime` / `xime-setup-lib` 统一
+   `default-features = false`，避免 `--no-default-features --features libxime` 时
+   有人把 librime 默认 feature 又带回来。纯 Rust 构建用：
+   `cargo build --no-default-features --features libxime -p xime-daemon -p xime-launcher -p xime-setup`。
+3. **打包四变体**：引擎 × 语音后端。deb 增加 `libxime` / `libxime-cuda` 两个
+   cargo-deb variant，Depends 去掉 `librime1`、Conflicts/Replaces 覆盖四个包；
+   `build-deb.sh` 支持 `cpu|cuda|libxime|libxime-cuda|both|all`。rpm 用
+   `--define "_engine libxime"`（包名 `xime-libxime`），Arch 用
+   `XIME_ENGINE=libxime`（包名 `xime-libxime`）。release.yml 的 deb job 改为
+   四行 matrix，rpm/arch 改为 `engine: [librime, libxime]`，便携包出两份
+   （CPU 语音）；CI 的 package job 出两种引擎的 CPU deb，并新增 `libxime` job
+   做构建 + clippy + 「依赖图里没有 librime」断言。
+4. **libxime 用固定 rev 的 git 依赖**。`xime-rime` 原来写
+   `path = "../../../libxime/..."`，一旦 libimedesktop 被 cargo 作为 git 依赖检出
+   到 `~/.cargo/git/checkouts`，该路径就落到 checkout 之外（CI 必挂）。改成
+   `git = ".../libxime.git", rev = 52357ad`；本地在本仓 `.cargo/config.toml`
+   把它 patch 回 `../libxime`（speechd 的独立 workspace 由 build-deb/dev-install
+   用 `--config` 补同样的 patch），日常改 libxime 仍然即时生效。
+   该仓目前是私有的：CI 需要 `LIBXIME_TOKEN`（workflow 已做 git URL 重写），
+   或者把 libxime 设为 public。
+5. **libxime 后端的能力差异如实暴露**：它的 `RimeStatus` 不带 ascii_mode，本仓
+   的中英状态统一改读会话选项 `get_option("ascii_mode")`（两后端都支持）；
+   `sync_user_data` 上游原本没导出，补到 `xime-rime`（libxime 用「导出快照→
+   导回」近似 librime 的合并语义）。libxime 首次部署在后台编译，启动瞬间可能
+   还没有候选——这是上游设计，不在这里同步等待。
+
+**代价/限制**：libxime 后端仍是新引擎，方案覆盖与部署耗时以实测为准；rpm/arch
+的 libxime 包与官方包同名冲突，只能装一个。
+
+**验证**：`cargo check` / `clippy` 两种 feature 全绿；`cargo tree -i librime` 在
+libxime 构建下报「did not match any packages」；本地 `build-deb.sh all` 产出四个
+deb，`ldd`/Depends 自检确认 libxime 版无 librime；deb/rpm/Arch/便携包的自检都
+同时覆盖方案数据与引擎后端。
+
 ## 2026-12-01: rime-wubi 数据从 git 子模块改为钉版本的 Release 包
 
 **问题**：方案数据挂成子模块有几个长期成本：GitHub 自动生成的源码包不含子模块，
@@ -71,7 +122,7 @@ speechd 仍常驻（进程 + 1–2 GB 权重），右 Ctrl / 托盘 / DBus 还�
 
 ## 2026-11-26: P2P 设备表归 xime.db，在线状态用快照跨进程
 
-**背景**：libximecore `4622164..494da09` 把已配对设备从协议库的 `peers.json`
+**背景**：libimedesktop `4622164..494da09` 把已配对设备从协议库的 `peers.json`
 搬进统一库 `xime.db`（`p2p_peers` 表，schema v8），`xime-p2p` 升到 `db9dbc8`：
 
 - 协议库只留 `PeerBook` 接口，不再自己写文件；
@@ -89,7 +140,7 @@ speechd 仍常驻（进程 + 1–2 GB 权重），右 Ctrl / 托盘 / DBus 还�
    读侧过期后显示「未知」而不是「离线」——「输入法没运行」和「对方不在线」
    是两件事，不能画成同一种状态。
 3. 不实现 `peers.json` 迁移：P2P 在 0.2.3 之后加入、尚未随 tag 发布，没有
-   已发布的旧表；libximecore 的迁移提交也已回滚，保持同一套语义。首个带
+   已发布的旧表；libimedesktop 的迁移提交也已回滚，保持同一套语义。首个带
    P2P 的正式版发布前若要兼容开发版用户，再在宿主侧补一次导入。
 
 **代价**：设置程序每 2 秒读一次库 + 快照（文件很小，可接受）；两个文件不同步
@@ -97,7 +148,7 @@ speechd 仍常驻（进程 + 1–2 GB 权重），右 Ctrl / 托盘 / DBus 还�
 
 ## 2026-11-17: 剪贴板存储只留一份（xime.db），本仓删掉自建实现
 
-**问题**：libximecore `cda319b` 把剪贴板从独立的 `clipboard.db` 迁进统一库
+**问题**：libimedesktop `cda319b` 把剪贴板从独立的 `clipboard.db` 迁进统一库
 `xime.db`（`xime-config::clipboard_store`，整库 schema v7）。XimeChe 还留着
 自己的 v3 实现写 `~/.config/xime/clipboard.db`，于是：
 
@@ -111,7 +162,7 @@ speechd 仍常驻（进程 + 1–2 GB 权重），右 Ctrl / 托盘 / DBus 还�
 
 **决策**：
 
-1. **存储归 libximecore，本仓只留平台层**。`xime-clipboard` 的 `store`
+1. **存储归 libimedesktop，本仓只留平台层**。`xime-clipboard` 的 `store`
    模块改成转出 `xime_config::clipboard_store`（含 `init()` 单例），删掉
    自建的建表/迁移/裁剪实现；`watcher`（data-control 监听）与
    `system_clipboard`（写回）留在本仓。拆法与 XimeYi 一致。
@@ -120,8 +171,8 @@ speechd 仍常驻（进程 + 1–2 GB 权重），右 Ctrl / 托盘 / DBus 还�
 3. **不再直接依赖 rusqlite**。存储来自 xime-config，顺带消掉了
    `libsqlite3-sys` 的 `links = "sqlite3"` 冲突隐患（见 2026-11-09 那次）。
 4. **已滞留的数据手动补一次**。`clipboard.db.migrated` 里的条目不会被
-   libximecore 的 `import_legacy_rows` 认领（它只看 `clipboard.db`），
-   本机做了一次「补缺失 + 备份」的合并；对其它用户，等 libximecore 把
+   libimedesktop 的 `import_legacy_rows` 认领（它只看 `clipboard.db`），
+   本机做了一次「补缺失 + 备份」的合并；对其它用户，等 libimedesktop 把
    `*.migrated` 也纳入导入，或在发布说明里提示。
 
 **未做**：`ClipboardStore` 没有跨进程通知机制，daemon 在面板打开时才重读，
@@ -130,7 +181,7 @@ DBus 广播。
 
 ## 2026-11-16: 语音输入暂时屏蔽，推理统一走 candle
 
-**问题**：libximecore 把 `xime-speech` 的 sherpa-onnx 升到 2.0.1 后，
+**问题**：libimedesktop 把 `xime-speech` 的 sherpa-onnx 升到 2.0.1 后，
 `sherpa-onnx-sys` 构建脚本要从 GitHub Releases 下载预编译包；本机网络不可达，
 整个 workspace 的 `cargo check` 直接失败。项目已决定本地推理统一使用 candle
 （`xime-infer`），sherpa-onnx 不再保留。
@@ -138,7 +189,7 @@ DBus 广播。
 **决策**：
 
 1. **彻底删除 sherpa-onnx，不做可选 feature**：它已经在默认构建路径上造成
-   硬失败，留一个默认关闭的 feature 只会让问题在下次开启时重演。libximecore
+   硬失败，留一个默认关闭的 feature 只会让问题在下次开启时重演。libimedesktop
    的 `xime-speech` 整块删除；XimeChe 不再声明 `xime-speech` 依赖。
 2. **保留 daemon 的 speech API 占位，不删 wayland 接线**：
    `crates/xime-daemon/src/speech.rs` 保留 `SpeechEvent` / `SpeechState` /
@@ -203,7 +254,7 @@ DBus 广播。
    来回切撞限流；剪贴板是单值资源，直连一断就延迟回退，等于把用户刚复制的
    内容关在本地——**宁可多走一次插件，也不要丢内容**。直连恢复后由
    `last_local_text` 补推断开期间的内容（节点缓存里没有）。
-3. **系统剪贴板写回用 arboard**：与 ximed、libximecore 设置程序同一实现
+3. **系统剪贴板写回用 arboard**：与 ximed、libimedesktop 设置程序同一实现
    （Linux 走 wl-clipboard-rs 的 data-control），不改 watcher 的
    `blocking_dispatch` 循环去实现 data source。写回的 hash 进一次性回声
    窗口，watcher 再捕获时不推回对端；取走即失效，不影响用户之后复制同一
@@ -285,11 +336,11 @@ serial，一律用 commit_state 的 `serial_`）。一对一镜像合成器的�
    "用户弃用的方案"、"用户定制"与"待升级文件"无法区分；
 3. 与跨端契约漂移：XimeYao（Windows）与 Xime（Android）已先后迁移到单目录
    （XimeYao DECISIONS 2026-09-11 明言"旧 shared/user 分离导致方案来源混乱"），
-   libximecore 的跨端功能（方案词表/词典管理）被迫为 Linux 维护特例。
+   libimedesktop 的跨端功能（方案词表/词典管理）被迫为 Linux 维护特例。
 
 **决策**：
 1. `shared_data_dir == user_data_dir == ~/.config/xime/rime`（daemon/setup
-   启动时显式 `set_rime_paths`，libximecore 的 `default_rime_paths` 默认值
+   启动时显式 `set_rime_paths`，libimedesktop 的 `default_rime_paths` 默认值
    不变——macOS 等其他宿主不受影响）；
 2. dev-install/install 铺的 `~/.local/share/xime/rime-data`（或系统
    `/usr/share/xime/rime-data`）**降级为随包数据源**：启动时经
@@ -305,7 +356,7 @@ serial，一律用 commit_state 的 `serial_`）。一对一镜像合成器的�
 3. 用户数据一次性迁移（首装路径触发全量复制），userdb/词库/custom 全保留。
 
 **验证**：真机迁移后 userdb（96120 条词库）、wubi86.custom.yaml、
-custom_phrase.txt 无损；方案词表 91397 条 40ms；libximecore 4 组部署单测。
+custom_phrase.txt 无损；方案词表 91397 条 40ms；libimedesktop 4 组部署单测。
 
 ## 2026-08-15: 插件下载即安装 + daemon 插件宿主 + emoji 候选窗
 
@@ -313,7 +364,7 @@ custom_phrase.txt 无损；方案词表 91397 条 40ms；libximecore 4 组部署
 
 **决策**：
 1. 插件下载即安装：下载到临时 .xipk → 立即解压注册 → 删除临时包，去掉"安装"按钮
-2. daemon 新增 `PluginHost`：启动时加载 enabled 插件（复用 libximecore xime-plugin 的 PluginRuntime/mlua 沙箱），提供 emoji 契约查询
+2. daemon 新增 `PluginHost`：启动时加载 enabled 插件（复用 libimedesktop xime-plugin 的 PluginRuntime/mlua 沙箱），提供 emoji 契约查询
 3. emoji 候选窗：中文态 `;` 触发，字符搜索，数字键/回车选择上屏（与 Android 版契约一致）
 4. 插件管理页（设置侧边栏）：列表 + 启用开关 + 卸载二次确认
 
@@ -324,7 +375,7 @@ custom_phrase.txt 无损；方案词表 91397 条 40ms；libximecore 4 组部署
 
 ## 2026-08-15: 应用元数据参数化（AppMetadata）
 
-**问题**：libximecore 是跨平台共享库，内部硬编码 "Xime"/"xime" 名称（配置路径、librime distribution 标识），无法被不同宿主平台复用。
+**问题**：libimedesktop 是跨平台共享库，内部硬编码 "Xime"/"xime" 名称（配置路径、librime distribution 标识），无法被不同宿主平台复用。
 
 **决策**：
 1. xime-config 新增 `AppMetadata` 结构（metadata.rs）：`display_name` / `config_dir_name` / `config_file_base` / `distribution_name` / `distribution_code_name` / `app_name` / `version`
@@ -466,7 +517,7 @@ custom_phrase.txt 无损；方案词表 91397 条 40ms；libximecore 4 组部署
 
 **决策**（参照 Android 版 Xime 的三层模式）：
 1. 剪贴板本地功能是宿主服务（xime-clipboard），插件只做「同步」——
-   clipboard_sync 契约（push/pull/testConnection，libximecore 已有）由 daemon
+   clipboard_sync 契约（push/pull/testConnection，libimedesktop 已有）由 daemon
    SyncBridge 独立线程接线，push 用 SHA-256 hash 去重，pull 做回声抑制
 2. 宿主数据对插件只读：host.clipboard / host.quickSend 按 manifest
    capabilities 门禁注入（trait 由宿主实现，依赖反转），未声明能力不可见
@@ -504,7 +555,7 @@ custom_phrase.txt 无损；方案词表 91397 条 40ms；libximecore 4 组部署
 
 ## 2026-11-18: 语音输入：独立 speechd 进程 + 按住说话（PTT）
 
-**背景**：`136418a` 因 sherpa-onnx 构建依赖联网下载而屏蔽了语音。libximecore
+**背景**：`136418a` 因 sherpa-onnx 构建依赖联网下载而屏蔽了语音。libimedesktop
 现在用 candle 重做（Qwen3-ASR），并把引擎放进独立进程 `xime-speechd`。
 
 **决策**：
@@ -606,7 +657,7 @@ UI，数据与动作靠宿主注入 7 个 `fn` 回调。XimeChe 的 `crates/xime
 **症状**：按住右 Ctrl 说一段时间后，面板还在、波形还在动，但一个字都不再
 上屏；松手也只补上最后一句话。用户无法判断「没在录」还是「没在识别」。
 
-**根因（两处叠加，都在 libximecore 的 speech-service）**：
+**根因（两处叠加，都在 libimedesktop 的 speech-service）**：
 
 1. **录音缓冲满后静默丢弃新音频**（主因）。`capture.rs` 的音频回调里
    `if buffer.len() >= cap { return; }` —— 缓冲一旦攒满就直接返回，不但不
@@ -649,9 +700,9 @@ UI，数据与动作靠宿主注入 7 个 `fn` 回调。XimeChe 的 `crates/xime
 用户二选一，语义和商业软件的做法一致。
 
 **CI 要点（`.github/workflows/release.yml` 的 deb job）**：
-1. speechd 不在本仓库：CI 显式 `git clone --depth 1 libximecore` 并 patch 到
+1. speechd 不在本仓库：CI 显式 `git clone --depth 1 libimedesktop` 并 patch 到
    本地路径（只 patch 语音/配置相关 crate，**librime 不 patch**，否则要连带
-   构建 librime 子模块），然后 `--manifest-path ../libximecore/Cargo.toml`
+   构建 librime 子模块），然后 `--manifest-path ../libimedesktop/Cargo.toml`
    单独构建 speechd。
 2. CUDA 用 12.6 线（现补丁 12.6.3）：cudarc 0.19 的版本白名单是 12.x–13.4，且
    soname 是 `libcudart.so.12`，覆盖所有 CUDA 12.x 运行时；minor version
@@ -682,7 +733,7 @@ UI，数据与动作靠宿主注入 7 个 `fn` 回调。XimeChe 的 `crates/xime
 
 ## 2026-11-18: CI 常态验证 CUDA + 一条命令本地出包
 
-**问题**：CUDA 后端只在 release 里用，代码在 libximecore——libximecore 的
+**问题**：CUDA 后端只在 release 里用，代码在 libimedesktop——libimedesktop 的
 feature 改名、candle 升级、kernel 编译方式变化，都要等到打 tag 才发现。而且
 用户自己想把包装出来时，只有「打 tag」和「照着 README 手动敲一堆命令」两条路。
 
@@ -699,7 +750,7 @@ feature 改名、candle 升级、kernel 编译方式变化，都要等到打 tag
 
 **实现坑**：
 - target 目录不能写死 `$REPO/target`：全局 `~/.cargo/config.toml` 设了
-  `build.target-dir`，本仓库和 libximecore 会共用一个 target，连
+  `build.target-dir`，本仓库和 libimedesktop 会共用一个 target，连
   `install` 都会因为「源和目标为同一文件」失败，脚本里要比较 realpath 再拷。
 - `/usr/local/cuda` 在本机指向 13.5，而 cudarc 0.19 白名单只到 13.4 → 脚本改为
   枚举所有 `/usr/local/cuda-*`、只保留白名单内的版本、取最高（这里选到 13.4）。

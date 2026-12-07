@@ -451,6 +451,7 @@ fn main() -> iced::Result {
         tagline: "基于 Rime 引擎的五笔输入法",
         homepage: "https://github.com/ximeiorg/XimeChe",
         config_dir_name: "xime",
+        data_dir_name: "xime",
         config_file_base: "xime",
         distribution_name: "XimeChe",
         distribution_code_name: "ximeche",

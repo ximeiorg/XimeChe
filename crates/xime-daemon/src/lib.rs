@@ -29,7 +29,7 @@ use xime_config::XimeConfig;
 /// daemon 进程内"自家 crate"的 tracing target 前缀。`log_level` 配置只作用于
 /// 这些 crate；三方库固定 info——它们的 debug 量极大（cosmic_text 每帧字体
 /// 排版），而 tracing 的格式化发生在日志调用线程（这里就是按键处理线程），
-/// 打字时逐条格式化等于白送延迟（同 libximecore DEFAULT_LOG_FILTER 的结论）。
+/// 打字时逐条格式化等于白送延迟（同 libimedesktop DEFAULT_LOG_FILTER 的结论）。
 const OWN_LOG_TARGETS: &[&str] = &[
     "xime_daemon",
     "xime_wayland",
@@ -38,6 +38,7 @@ const OWN_LOG_TARGETS: &[&str] = &[
     "xime_predict",
     "xime_ui",
     "xime_config",
+    "xime_rime",
     "librime",
 ];
 

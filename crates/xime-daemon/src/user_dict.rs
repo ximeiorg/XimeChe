@@ -1,6 +1,6 @@
 //! 用户词典读路径（设置程序「词典管理」页的数据通道）。
 //!
-//! librime 没有"读词条"的 C 接口，走 levers 的导出通道：导出到临时文件
+//! rime 没有"读词条"的 C 接口，走 levers 的导出通道：导出到临时文件
 //! （`/tmp/xime_dict_<dict>_<pid>_<seq>.txt`，读完即删，序列号防同进程
 //! 并发撞名）→ 解析文本码表 → 关键词过滤 → 截断 500 条回传。解析只认
 //! `词⇥码⇥频率`：头部 `#`/`#@` 元信息行与空行跳过、缺列退化（码为空、
@@ -16,7 +16,7 @@ use std::sync::Mutex;
 /// 一次回传的词条上限（DBus 单消息体量约束，对齐 XimeYao winxime-ipc）。
 pub const DICT_ENTRIES_MAX: usize = 500;
 
-/// 串行化 levers 调用（librime 全局状态无文档线程保证，self-protect）。
+/// 串行化 levers 调用（rime 全局状态无文档线程保证，self-protect）。
 pub static RIME_LEVERS_GATE: Mutex<()> = Mutex::new(());
 
 /// 用户词典中的一条词条（词 / 编码 / 频率）。
@@ -76,7 +76,7 @@ pub fn parse_user_dict_text(text: &str) -> Vec<DictEntryRow> {
         if commits < 0 {
             continue; // tombstone
         }
-        // 本机 librime 实测：墓碑还会导出为 `\x7f` 前缀编码 + commits=0 形态。
+        // 本机 librime 实测（libxime 同格式）：墓碑还会导出为 `\x7f` 前缀编码 + commits=0 形态。
         if code.chars().any(|c| c.is_control()) {
             continue;
         }
@@ -101,7 +101,7 @@ pub fn matches_query(entry: &DictEntryRow, needle_lower: &str) -> bool {
 /// 列出全部用户词典 + 快照目录。
 pub fn list_dicts() -> DictListResult {
     let _gate = RIME_LEVERS_GATE.lock().unwrap_or_else(|e| e.into_inner());
-    let dicts = librime::list_user_dicts();
+    let dicts = xime_rime::list_user_dicts();
     let (_, user_dir) = xime_config::get_data_dirs();
     DictListResult {
         dicts,
@@ -126,7 +126,7 @@ pub fn list_entries(dict: &str, query: &str) -> Result<DictEntriesResult, String
 
     let count = {
         let _gate = RIME_LEVERS_GATE.lock().unwrap_or_else(|e| e.into_inner());
-        librime::export_user_dict(&dict_clean, &path_str).map_err(|e| e.to_string())?
+        xime_rime::export_user_dict(&dict_clean, &path_str).map_err(|e| e.to_string())?
     };
     let text = std::fs::read_to_string(&path).unwrap_or_default();
     let _ = std::fs::remove_file(&path);
@@ -220,31 +220,29 @@ impl UserDictOp {
                 ));
                 std::fs::write(&path, entry_line(&word, &code, *commits).as_bytes())
                     .map_err(|e| format!("写临时文件失败：{e}"))?;
-                let imported = librime::import_user_dict(dict, &path.to_string_lossy());
+                let imported = xime_rime::import_user_dict(dict, &path.to_string_lossy());
                 let _ = std::fs::remove_file(&path);
                 let imported = imported.map_err(|e| format!("导入用户词典失败：{e:?}"))?;
                 if imported <= 0 {
-                    return Err(
-                        "导入用户词典失败（librime 写入 0 条，词库可能正被占用）".to_string()
-                    );
+                    return Err("导入用户词典失败（引擎写入 0 条，词库可能正被占用）".to_string());
                 }
                 Ok(imported as i64)
             }
             Self::Backup { dict } => {
-                librime::backup_user_dict(dict).map_err(|e| format!("备份失败：{e:?}"))?;
+                xime_rime::backup_user_dict(dict).map_err(|e| format!("备份失败：{e:?}"))?;
                 Ok(1)
             }
             Self::Restore { path } => {
-                librime::restore_user_dict(path).map_err(|e| format!("恢复失败：{e:?}"))?;
+                xime_rime::restore_user_dict(path).map_err(|e| format!("恢复失败：{e:?}"))?;
                 Ok(1)
             }
             Self::Export { dict, path } => {
-                let n = librime::export_user_dict(dict, path)
+                let n = xime_rime::export_user_dict(dict, path)
                     .map_err(|e| format!("导出失败：{e:?}"))?;
                 Ok(n as i64)
             }
             Self::Import { dict, path } => {
-                let n = librime::import_user_dict(dict, path)
+                let n = xime_rime::import_user_dict(dict, path)
                     .map_err(|e| format!("导入失败：{e:?}"))?;
                 Ok(n as i64)
             }
@@ -252,8 +250,8 @@ impl UserDictOp {
                 // sync_user_data 会动 userdb（快照导出+合并），同样要求关会话；
                 // join_maintenance_thread 等维护线程收尾（对齐 weasel
                 // Configurator::SyncUserData 与 XimeYao）。
-                librime::sync_user_data().map_err(|e| format!("同步失败：{e:?}"))?;
-                librime::join_maintenance_thread();
+                xime_rime::sync_user_data().map_err(|e| format!("同步失败：{e:?}"))?;
+                xime_rime::join_maintenance_thread();
                 Ok(1)
             }
         }
@@ -296,7 +294,7 @@ mod tests {
         );
     }
 
-    /// 本机 librime 实测：墓碑导出为 `\x7f` 前缀编码 + commits=0。
+    /// 本机引擎实测：墓碑导出为 `\x7f` 前缀编码 + commits=0。
     #[test]
     fn parse_filters_control_char_codes() {
         let text = "正常词\tnormal\t5\n墓碑形\t\x7fenc\u{1f}xyz\t0\n";

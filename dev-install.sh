@@ -7,7 +7,7 @@ BINDIR="${HOME}/.local/bin"
 DATADIR="${HOME}/.local/share"
 
 PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-LIBXIMECORE="${PROJECT_ROOT}/../libximecore"
+LIBIMEDESKTOP="${PROJECT_ROOT}/../libimedesktop"
 
 # 编译产物目录：~/.cargo/config.toml 里可能设了全局 build.target-dir
 # （本机就是 /home/kkch/.cargo/target），产物不在 <repo>/target 下。
@@ -23,21 +23,44 @@ cargo_target_dir() { # <manifest-path>
 
 echo "Installing xime-wayland for development to ${HOME}/.local"
 
-# Ensure .cargo/config.toml exists with local libximecore patch
+# 引擎后端：librime（默认，C++）或 libxime（纯 Rust）。
+XIME_ENGINE="${XIME_ENGINE:-librime}"
+case "${XIME_ENGINE}" in
+    librime) ENGINE_FLAGS=(--no-default-features --features librime) ;;
+    libxime) ENGINE_FLAGS=(--no-default-features --features libxime) ;;
+    *) echo "XIME_ENGINE 只能是 librime 或 libxime（当前：${XIME_ENGINE}）" >&2; exit 2 ;;
+esac
+
+# speechd 在 libimedesktop 的独立 workspace 里编，本仓的 .cargo/config.toml
+# patch 不生效；本机有相邻 ../libxime 时用命令行 patch 指过去。
+LIBXIME_PATCH=()
+if [ -d "${PROJECT_ROOT}/../libxime/crates/api" ]; then
+    LIBXIME_PATCH=(
+        --config 'patch."https://github.com/ximeiorg/libxime".api.path="../libxime/crates/api"'
+        --config 'patch."https://github.com/ximeiorg/libxime".config.path="../libxime/crates/config"'
+    )
+fi
+
+# Ensure .cargo/config.toml exists with local libimedesktop patch
 CARGO_CONF="${PROJECT_ROOT}/.cargo/config.toml"
 if [ ! -f "${CARGO_CONF}" ]; then
     mkdir -p "${PROJECT_ROOT}/.cargo"
     cat > "${CARGO_CONF}" << 'EOF'
-# Local development override — use local libximecore checkout.
+# Local development override — use local libimedesktop checkout.
 # Remove this file to use git dependencies (CI, release builds).
-[patch."https://github.com/ximeiorg/libximecore"]
-librime = { path = "../libximecore/crates/librime" }
-xime-config = { path = "../libximecore/crates/xime-config" }
-xime-setup-lib = { path = "../libximecore/crates/xime-setup" }
-xime-plugin = { path = "../libximecore/crates/xime-plugin" }
-xime-speech-service = { path = "../libximecore/crates/xime-speech-service" }
+[patch."https://github.com/ximeiorg/libimedesktop"]
+xime-rime = { path = "../libimedesktop/crates/xime-rime" }
+xime-config = { path = "../libimedesktop/crates/xime-config" }
+xime-setup-lib = { path = "../libimedesktop/crates/xime-setup" }
+xime-plugin = { path = "../libimedesktop/crates/xime-plugin" }
+xime-speech-service = { path = "../libimedesktop/crates/xime-speech-service" }
+
+# 本地联调 libxime（xime-rime 的纯 Rust 后端）。
+[patch."https://github.com/ximeiorg/libxime"]
+api = { path = "../libxime/crates/api" }
+config = { path = "../libxime/crates/config" }
 EOF
-    echo "Created ${CARGO_CONF} with local libximecore patch"
+    echo "Created ${CARGO_CONF} with local libimedesktop patch"
 fi
 
 # Stop existing xime processes to refresh
@@ -49,26 +72,23 @@ pkill -9 xime-launcher 2>/dev/null || true
 pkill -9 xime-speechd 2>/dev/null || true
 sleep 1
 
-# libximecore 的 librime 子模块要初始化；本仓库没有子模块了（方案数据改为
+# libimedesktop 的 librime 子模块要初始化；本仓库没有子模块了（方案数据改为
 # 安装时下载 release 包，见 scripts/rime-wubi.sh）。
-if [ -f "${LIBXIMECORE}/.gitmodules" ]; then
-    git -C "${LIBXIMECORE}" submodule update --init --recursive
+if [ -f "${LIBIMEDESKTOP}/.gitmodules" ]; then
+    git -C "${LIBIMEDESKTOP}" submodule update --init --recursive
 fi
 
-cargo clippy --all-targets --all-features -- -D warnings
-# Build release (librime build is handled by librime-sys2/build.rs)
-cargo build --release -p xime-daemon -p xime-launcher -p xime-setup
+cargo clippy --all-targets ${ENGINE_FLAGS[@]+"${ENGINE_FLAGS[@]}"} -- -D warnings
+# Build release（引擎后端由 feature 决定；librime 由 librime-sys2/build.rs 处理）
+cargo build --release ${ENGINE_FLAGS[@]+"${ENGINE_FLAGS[@]}"} \
+    -p xime-daemon -p xime-launcher -p xime-setup
 
 TARGET_DIR="$(cargo_target_dir "${PROJECT_ROOT}/Cargo.toml")"
-LIBXIMECORE_TARGET_DIR="$(cargo_target_dir "${LIBXIMECORE}/Cargo.toml")"
+LIBIMEDESKTOP_TARGET_DIR="$(cargo_target_dir "${LIBIMEDESKTOP}/Cargo.toml")"
 
-# Build & install xime-sync-server (clipboard sync server, from libximecore)
-if [ -f "${LIBXIMECORE}/Cargo.toml" ]; then
-    cargo build --release --manifest-path "${LIBXIMECORE}/Cargo.toml" -p xime-sync-server
-    install -Dm755 "${LIBXIMECORE_TARGET_DIR}/release/xime-sync-server" "${BINDIR}/xime-sync-server"
-fi
+# xime-sync-server 已随剪贴板改造移除（同步走 P2P / 插件），不再安装。
 
-# Build & install xime-speechd（语音识别独立进程，from libximecore）
+# Build & install xime-speechd（语音识别独立进程，from libimedesktop）
 #
 # 它持有 Qwen3-ASR 权重与麦克风，daemon 只通过 socket 说话。candle 首次编译
 # 要十几分钟，所以装过就跳过；改了语音引擎相关代码时置
@@ -154,13 +174,15 @@ if [ "${XIME_SPEECH_CUDA:-auto}" != "0" ] && command -v nvidia-smi >/dev/null 2>
         fi
     fi
 fi
-if [ -f "${LIBXIMECORE}/Cargo.toml" ]; then
+if [ -f "${LIBIMEDESKTOP}/Cargo.toml" ]; then
     if [ -x "${BINDIR}/xime-speechd" ] && [ "${XIME_SPEECH_REBUILD:-0}" != "1" ]; then
         echo "xime-speechd 已安装，跳过构建（XIME_SPEECH_REBUILD=1 强制重建）"
     else
         echo "构建 xime-speechd（candle，后端 ${speech_backend}，首次较慢）..."
-        cargo build --release --manifest-path "${LIBXIMECORE}/Cargo.toml" -p xime-speechd ${speech_features}
-        install -Dm755 "${LIBXIMECORE_TARGET_DIR}/release/xime-speechd" "${BINDIR}/xime-speechd"
+        cargo build --release --manifest-path "${LIBIMEDESKTOP}/Cargo.toml" \
+            ${LIBXIME_PATCH[@]+"${LIBXIME_PATCH[@]}"} \
+            -p xime-speechd ${speech_features} ${ENGINE_FLAGS[@]+"${ENGINE_FLAGS[@]}"}
+        install -Dm755 "${LIBIMEDESKTOP_TARGET_DIR}/release/xime-speechd" "${BINDIR}/xime-speechd"
     fi
 fi
 
@@ -271,5 +293,5 @@ case "${XDG_CURRENT_DESKTOP:-}" in
     ;;
 esac
 echo ""
-echo "librime is built from the submodule (${LIBXIMECORE}/librime/dist/lib);"
+echo "librime is built from the submodule (${LIBIMEDESKTOP}/librime/dist/lib);"
 echo "binaries embed an rpath to it, no LD_LIBRARY_PATH needed."

@@ -7,10 +7,17 @@ license.workspace = true
 repository = "https://github.com/ximeiorg/xime-wayland"
 description = "Xime - A Wayland input method for Chinese (Wubi)"
 
+[features]
+# 与 daemon/setup 保持同一套后端开关，`--no-default-features --features
+# libxime` 时整包不链接 librime（C 运行库依赖也从 deb Depends 里去掉）。
+default = ["librime"]
+librime = ["xime-daemon/librime", "xime-setup/librime"]
+libxime = ["xime-daemon/libxime", "xime-setup/libxime"]
+
 [dependencies]
-xime-daemon = { path = "../xime-daemon" }
+xime-daemon = { path = "../xime-daemon", default-features = false }
 xime-launcher = { path = "../xime-launcher" }
-xime-setup = { path = "../xime-setup" }
+xime-setup = { path = "../xime-setup", default-features = false }
 
 [package.metadata.deb]
 maintainer = "Kor1 <kingzcheung@gmail.com>"
@@ -78,3 +85,36 @@ CUDA repository. Without them speech recognition will not start.
 
 It conflicts with the plain xime package (same files, different
 backend); apt will offer to replace it."""
+
+# 纯 Rust 引擎变体（libxime）：不链接 C++ librime，Depends 里没有 librime1。
+# 与 librime 版共用同一套文件路径，四个包互斥。
+[package.metadata.deb.variants.libxime]
+depends = "libxkbcommon0 (>= 1.0), libwayland-client0, libdbus-1-3, libbz2-1.0, libasound2 | libasound2t64"
+recommends = "rime-data-wubi"
+conflicts = "xime, xime-cuda"
+replaces = "xime, xime-cuda"
+extended-description = """\
+Xime (曦码) is a pure Rust implementation of a Chinese input method
+for Linux Wayland, using the pure Rust libxime engine and self-drawn UI.
+
+This package ships the CPU build of the speech recognition daemon
+(xime-speechd). On machines with an NVIDIA GPU, install xime-libxime-cuda
+instead to get the CUDA build (much lower latency, streaming text)."""
+
+[package.metadata.deb.variants.libxime-cuda]
+depends = "libxkbcommon0 (>= 1.0), libwayland-client0, libdbus-1-3, libbz2-1.0, libasound2 | libasound2t64"
+recommends = "rime-data-wubi"
+conflicts = "xime, xime-cuda, xime-libxime"
+replaces = "xime, xime-cuda, xime-libxime"
+extended-description = """\
+Xime (曦码) is a pure Rust implementation of a Chinese input method
+for Linux Wayland, using the pure Rust libxime engine and self-drawn UI.
+
+This package ships the CUDA build of the speech recognition daemon
+(xime-speechd). It requires an NVIDIA GPU with a working driver and
+the CUDA 12 runtime (libcudart.so.12, libcublas.so.12, libcurand.so.10),
+e.g. the cuda-cudart-12-6 / libcublas12 packages from NVIDIA's
+CUDA repository. Without them speech recognition will not start.
+
+It conflicts with the other xime variants (same files, different
+engine / speech backend); apt will offer to replace it."""
