@@ -5,8 +5,16 @@ edition.workspace = true
 authors.workspace = true
 license.workspace = true
 
+[features]
+# 引擎后端二选一，默认 C++ librime；纯 Rust 用
+#   cargo build -p xime-daemon --no-default-features --features libxime
+default = ["librime"]
+librime = ["xime-rime/librime", "xime-config/librime", "xime-clipboard/librime"]
+libxime = ["xime-rime/libxime", "xime-config/libxime", "xime-clipboard/libxime"]
+
 [dependencies]
 xime-config.workspace = true
+xime-rime.workspace = true
 xime-plugin.workspace = true
 xime-wayland.workspace = true
 xime-xkb.workspace = true
@@ -15,7 +23,6 @@ xime-clipboard.workspace = true
 xime-tray.workspace = true
 # 剪贴板同步的「设备互传」后端（局域网 P2P，不经服务器）。
 xime-p2p.workspace = true
-librime.workspace = true
 # 语音识别的客户端半：只连 socket，不把 candle/cpal 链进输入法进程。
 xime-speech-service.workspace = true
 thiserror.workspace = true

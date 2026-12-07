@@ -9,6 +9,10 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
+  # 可选：读取私有 libxime 的 PAT；public 仓可留空。
+  LIBXIME_TOKEN: ${{ secrets.LIBXIME_TOKEN }}
+  # 让 cargo 用 git CLI 拉依赖：url.<base>.insteadOf 的 token 重写才会生效。
+  CARGO_NET_GIT_FETCH_WITH_CLI: "true"
 
 jobs:
   # 版本号唯一来源：tag。顺带校验 Cargo.toml 已同步，并产出源码包（不再有
@@ -71,8 +75,15 @@ jobs:
   #   xime-cuda_<ver>_amd64.deb CUDA 版语音引擎，识别延迟低一个量级。
   # 两者文件清单相同、只差 xime-speechd 的后端，所以声明冲突（apt 会提示替换）。
   #
-  # 语音引擎 xime-speechd 不在本仓库，来自 libximecore：这里显式 clone 一份
-  # 并在它里面单独构建（candle + cpal，编得比输入法本身慢得多）。
+  # 语音引擎 xime-speechd 不在本仓库，来自 libimedesktop：这里显式 clone
+  # 一份并在它里面单独构建（candle + cpal，编得比输入法本身慢得多）。
+  #
+  # 四个变体 = 引擎（librime / libxime）× 语音后端（CPU / CUDA）：
+  #   xime            librime + CPU
+  #   xime-cuda       librime + CUDA
+  #   xime-libxime    libxime + CPU（纯 Rust，不依赖 librime1）
+  #   xime-libxime-cuda libxime + CUDA
+  # 四种组合的文件清单相同、互相冲突（apt 会提示替换）。
   deb:
     needs: source
     runs-on: ubuntu-24.04
@@ -82,13 +93,45 @@ jobs:
       matrix:
         include:
           - variant: cpu
+            engine: librime
+            speech: cpu
+            build_flags: ""
             deb_args: ""
             speech_features: ""
+            tarball: true
+            tarball_suffix: ""
           - variant: cuda
+            engine: librime
+            speech: cuda
+            build_flags: ""
             deb_args: "--variant cuda"
             speech_features: "--features cuda"
+            tarball: false
+            tarball_suffix: ""
+          - variant: libxime
+            engine: libxime
+            speech: cpu
+            build_flags: "--no-default-features --features libxime"
+            deb_args: "--variant libxime"
+            speech_features: "--no-default-features --features libxime"
+            tarball: true
+            tarball_suffix: "-libxime"
+          - variant: libxime-cuda
+            engine: libxime
+            speech: cuda
+            build_flags: "--no-default-features --features libxime"
+            deb_args: "--variant libxime-cuda"
+            speech_features: "--no-default-features --features libxime,cuda"
+            tarball: false
+            tarball_suffix: ""
     steps:
       - uses: actions/checkout@v4
+
+      # libxime 私有仓需要 PAT（public 后可以删掉这个 secret 与步骤）。
+      # 见 ci.yml 同名步骤的说明。
+      - name: Authorize private libxime (optional)
+        if: env.LIBXIME_TOKEN != ''
+        run: git config --global url."https://x-access-token:${LIBXIME_TOKEN}@github.com/".insteadOf "https://github.com/"
 
       - name: Install system dependencies
         run: |
@@ -115,7 +158,7 @@ jobs:
       # cudaforge 探测不到架构会直接报错（不是回落默认值），所以必须显式钉。
       # 同一 major 内 cubin 向上兼容，所以 sm_80 能跑 30/40 系（sm_86/89）。
       - name: Install CUDA toolkit
-        if: matrix.variant == 'cuda'
+        if: matrix.speech == 'cuda'
         run: |
           curl -fsSL -o /tmp/cuda-keyring.deb \
             https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2404/x86_64/cuda-keyring_1.1-1_all.deb
@@ -127,7 +170,7 @@ jobs:
           echo "CUDA_HOME=/usr/local/cuda-12.6" >> "$GITHUB_ENV"
 
       - name: Pin a GCC that CUDA 12.6 accepts
-        if: matrix.variant == 'cuda'
+        if: matrix.speech == 'cuda'
         run: |
           sudo apt-get install -y gcc-12 g++-12
           echo "NVCC_CCBIN=/usr/bin/g++-12" >> "$GITHUB_ENV"
@@ -136,23 +179,16 @@ jobs:
           # CUDA_HOME）；在这里失败，比等 candle 编到一半再报错好排查。
           nvcc --version
 
-      # 说明：Cargo.lock 里 libximecore 相关 crate 被本地 .cargo/config.toml
-      # patch 成路径依赖（无 git 条目），CI 上没有该 patch，cargo 会从 GitHub
-      # 解析 libximecore@main 并自行补全锁文件——这就是发版构建的实际依赖来源。
+      # 依赖来源说明：Cargo.lock 里 libimedesktop 相关 crate 被本地
+      # .cargo/config.toml patch 成路径依赖（无 git 条目），CI 上没有该
+      # patch，cargo 会从 GitHub 解析 libimedesktop@main 并自行补全锁文件。
+      # libxime 引擎在 origin 里是固定 rev 的 git 依赖，不需要额外 clone。
       #
-      # 这里**不要**再加 [patch."…/libximecore"]：XimeChe 直接依赖 librime，而
-      # xime-config 用 path 依赖指向同一个 librime。只 patch 一部分 crate 会让
-      # 依赖图里出现两份 librime-sys2（path 一份、git 一份），都声明
-      # links = "rime"，cargo 直接报：
-      #   package `librime-sys2` links to the native library `rime`, but it
-      #   conflicts with a previous package which links to `rime` as well
-      # 全量 patch（连 librime）可以消掉冲突，但为此要给 clone 加子模块、在
-      # CI 上从源码编 librime（leveldb / opencc / yaml-cpp…），得不偿失。
-      #
-      # clone 只用于编 xime-speechd：它不依赖 librime（只依赖
-      # xime-speech-service），所以 --depth 1 不带子模块即可。
-      - name: Checkout libximecore
-        run: git clone --depth 1 https://github.com/ximeiorg/libximecore.git ../libximecore
+      # clone 只用于编 xime-speechd（独立 workspace）。xime-speechd 也要
+      # 跟随本变体的引擎 feature，否则 libxime 包会被语音进程重新拖回
+      # libxime 的 C++ 依赖。
+      - name: Checkout libimedesktop
+        run: git clone --depth 1 https://github.com/ximeiorg/libimedesktop.git ../libimedesktop
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -167,23 +203,26 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-            ../libximecore/target
+            ../libimedesktop/target
           key: ${{ runner.os }}-${{ matrix.variant }}-cargo-release-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
             ${{ runner.os }}-${{ matrix.variant }}-cargo-release-
             ${{ runner.os }}-cargo-release-
 
-      - name: Build release binaries
-        run: cargo build --release
+      - name: Build release binaries (${{ matrix.engine }})
+        run: |
+          cargo build --release ${{ matrix.build_flags }} \
+            -p xime-daemon -p xime-launcher -p xime-setup
 
-      # 语音引擎单独构建：--manifest-path 指到 clone 出来的 libximecore，产物
-      # 落在它自己的 target 下，拷回本仓库的 target/release 后由 cargo-deb 收进包。
+      # 语音引擎单独构建：--manifest-path 指到 clone 出来的 libimedesktop，
+      # 产物落在它自己的 target 下，拷回本仓库的 target/release 后由 cargo-deb
+      # 收进包。speech_features 里带上了与主程序相同的引擎 feature。
       - name: Build speech daemon (${{ matrix.variant }})
         run: |
           cargo build --release \
-            --manifest-path ../libximecore/Cargo.toml \
+            --manifest-path ../libimedesktop/Cargo.toml \
             -p xime-speechd ${{ matrix.speech_features }}
-          cp ../libximecore/target/release/xime-speechd target/release/xime-speechd
+          cp ../libimedesktop/target/release/xime-speechd target/release/xime-speechd
 
       # cargo-deb 的 assets 从源码树 rime-wubi/ 收集（方案数据不再是 git 子模块）。
       - name: Prepare rime-wubi data
@@ -216,7 +255,7 @@ jobs:
           dpkg-deb -x "$deb" "$extract"
           if ldd "$extract/usr/bin/xime-speechd" | grep -q libcudart; then
             echo "语音后端：cuda"
-            test "${{ matrix.variant }}" = "cuda" \
+            test "${{ matrix.speech }}" = "cuda" \
               || { echo "::error::CPU 变体却链接了 CUDA"; exit 1; }
             # ldd 只证明「声明了 libcudart 依赖」，证明不了 kernel 真被编进去——
             # 工具链静默跳过 kernel 编译时，链接照样成功。cuobjdump 直接列出
@@ -232,21 +271,51 @@ jobs:
               || { echo "::error::CUDA 变体里没有 sm_80 cubin，kernel 没编进去"; exit 1; }
           else
             echo "语音后端：cpu"
-            test "${{ matrix.variant }}" = "cpu" \
+            test "${{ matrix.speech }}" = "cpu" \
               || { echo "::error::CUDA 变体没有链接 CUDA"; exit 1; }
           fi
 
+      # 引擎自证：libxime 包必须真的不依赖 librime（二进制与 Depends 都查）。
+      - name: Verify engine backend
+        run: |
+          deb=$(ls target/debian/*.deb)
+          extract=$(mktemp -d)
+          dpkg-deb -x "$deb" "$extract"
+          if [ "${{ matrix.engine }}" = "libxime" ]; then
+            if ldd "$extract/usr/bin/xime-daemon" | grep -q librime; then
+              echo "::error::libxime 变体的 xime-daemon 链接了 librime"; exit 1
+            fi
+            if ldd "$extract/usr/bin/xime-speechd" | grep -q librime; then
+              echo "::error::libxime 变体的 xime-speechd 链接了 librime"; exit 1
+            fi
+            if ldd "$extract/usr/bin/xime-setup" | grep -q librime; then
+              echo "::error::libxime 变体的 xime-setup 链接了 librime"; exit 1
+            fi
+            if dpkg-deb -f "$deb" Depends | grep -q librime; then
+              echo "::error::libxime 变体的 Depends 里不该有 librime"; exit 1
+            fi
+            echo "引擎后端：libxime（无 librime 依赖）"
+          else
+            if ! ldd "$extract/usr/bin/xime-daemon" | grep -q librime; then
+              echo "::error::librime 变体的 xime-daemon 没有链接 librime"; exit 1
+            fi
+            dpkg-deb -f "$deb" Depends | grep -q librime1 \
+              || { echo "::error::librime 变体的 Depends 缺少 librime1"; exit 1; }
+            echo "引擎后端：librime"
+          fi
+
       - name: Build portable tarball
-        if: matrix.variant == 'cpu'
+        if: matrix.tarball
         run: |
           VERSION="${{ needs.source.outputs.version }}"
+          SUFFIX="${{ matrix.tarball_suffix }}"
           ./packaging/stage.sh "$PWD/target/stage" /usr
           tar --owner=0 --group=0 --numeric-owner \
-            -C target/stage -czf "xime-$VERSION-x86_64-linux.tar.gz" .
+            -C target/stage -czf "xime-$VERSION$SUFFIX-x86_64-linux.tar.gz" .
           # 便携包同样自带方案数据。
-          tar -tzf "xime-$VERSION-x86_64-linux.tar.gz" | grep -q 'rime-data/wubi86.schema.yaml' \
+          tar -tzf "xime-$VERSION$SUFFIX-x86_64-linux.tar.gz" | grep -q 'rime-data/wubi86.schema.yaml' \
             || { echo "::error::便携包里没有 rime-wubi 方案数据"; exit 1; }
-          tar -tzf "xime-$VERSION-x86_64-linux.tar.gz" | grep -q 'rime-data/opencc/' \
+          tar -tzf "xime-$VERSION$SUFFIX-x86_64-linux.tar.gz" | grep -q 'rime-data/opencc/' \
             || { echo "::error::便携包里没有 opencc 词典"; exit 1; }
 
       - name: Upload deb
@@ -257,10 +326,10 @@ jobs:
           if-no-files-found: error
 
       - name: Upload portable tarball
-        if: matrix.variant == 'cpu'
+        if: matrix.tarball
         uses: actions/upload-artifact@v4
         with:
-          name: xime-tarball
+          name: xime-tarball${{ matrix.tarball_suffix }}
           path: xime-*-x86_64-linux.tar.gz
           if-no-files-found: error
 
@@ -269,11 +338,21 @@ jobs:
     needs: source
     runs-on: ubuntu-latest
     container: fedora:latest
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [librime, libxime]
     steps:
       - name: Install git (checkout 需要)
         run: dnf install -y --setopt=install_weak_deps=False git tar gzip
 
       - uses: actions/checkout@v4
+
+      # libxime 私有仓需要 PAT（public 后可以删掉这个 secret 与步骤）。
+      # 见 ci.yml 同名步骤的说明。
+      - name: Authorize private libxime (optional)
+        if: env.LIBXIME_TOKEN != ''
+        run: git config --global url."https://x-access-token:${LIBXIME_TOKEN}@github.com/".insteadOf "https://github.com/"
 
       - name: Install build dependencies
         run: |
@@ -288,7 +367,7 @@ jobs:
       - name: Download rime-wubi data
         run: ./scripts/rime-wubi.sh rime-wubi
 
-      - name: Build RPM
+      - name: Build RPM (${{ matrix.engine }})
         run: |
           VERSION="${{ needs.source.outputs.version }}"
           sed -i "s/^Version:.*/Version:        $VERSION/" packaging/rpm/xime.spec
@@ -304,6 +383,7 @@ jobs:
             -czf "rpmbuild/SOURCES/xime-$VERSION.tar.gz" .
           rpmbuild -bb packaging/rpm/xime.spec \
             --define "_topdir $PWD/rpmbuild" \
+            --define "_engine ${{ matrix.engine }}" \
             --define "dist .fc$(rpm -E %fedora)" \
             --define "debug_package %{nil}"
 
@@ -311,6 +391,16 @@ jobs:
         run: |
           dnf install -y ./rpmbuild/RPMS/*/*.rpm
           ldd /usr/bin/xime-daemon
+          if [ "${{ matrix.engine }}" = "libxime" ]; then
+            if ldd /usr/bin/xime-daemon | grep -q librime; then
+              echo "::error::libxime 版 RPM 链接了 librime"; exit 1
+            fi
+            rpm -q --requires xime-libxime | grep -q librime \
+              && { echo "::error::libxime 版 RPM 的 Requires 里不该有 librime"; exit 1; }
+          else
+            ldd /usr/bin/xime-daemon | grep -q librime \
+              || { echo "::error::librime 版 RPM 没有链接 librime"; exit 1; }
+          fi
           test -f /usr/share/dbus-1/services/org.xime.Xime.service
           test -f /usr/share/xime/rime-data/wubi86.schema.yaml
           test -f /usr/share/xime/rime-data/opencc/s2hk.json
@@ -318,7 +408,7 @@ jobs:
       - name: Upload RPM
         uses: actions/upload-artifact@v4
         with:
-          name: xime-rpm
+          name: xime-rpm-${{ matrix.engine }}
           path: rpmbuild/RPMS/**/*.rpm
           if-no-files-found: error
 
@@ -327,24 +417,42 @@ jobs:
     needs: source
     runs-on: ubuntu-latest
     container: archlinux:base-devel
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [librime, libxime]
+    env:
+      XIME_ENGINE: ${{ matrix.engine }}
     steps:
       - name: Install git (checkout 需要)
         run: pacman -Syu --noconfirm --needed git
 
       - uses: actions/checkout@v4
 
+      # libxime 私有仓需要 PAT（public 后可以删掉这个 secret 与步骤）。
+      # 见 ci.yml 同名步骤的说明。
+      - name: Authorize private libxime (optional)
+        if: env.LIBXIME_TOKEN != ''
+        run: git config --global url."https://x-access-token:${LIBXIME_TOKEN}@github.com/".insteadOf "https://github.com/"
+
       - name: Install build dependencies
         run: pacman -S --noconfirm --needed rust librime libxkbcommon libxkbcommon-x11 wayland dbus fontconfig freetype2 hicolor-icon-theme pkgconf clang
 
-      - name: Build package
+      - name: Build package (${{ matrix.engine }})
         run: |
           VERSION="${{ needs.source.outputs.version }}"
           sed -i "s/^pkgver=.*/pkgver=$VERSION/" packaging/arch/PKGBUILD
           useradd -m builder
           chown -R builder:builder "$GITHUB_WORKSPACE"
+          # makepkg 以 builder 身份跑，root 的全局 git 配置不继承；私有
+          # libxime 的 URL 重写要单独给 builder 配一份。
+          if [ -n "${LIBXIME_TOKEN:-}" ]; then
+            su builder -c "git config --global url.https://x-access-token:${LIBXIME_TOKEN}@github.com/.insteadOf https://github.com/"
+          fi
           # package() 里的 stage.sh 会按钉死版本下载 rime-wubi 并打进包（安装时
           # 不联网）；外层的 smoke test 会再从装好的包里确认方案数据在位。
-          su builder -c "cd '$GITHUB_WORKSPACE/packaging/arch' && makepkg --nodeps --nocheck --noconfirm"
+          # XIME_ENGINE 由 job 级 env 传给 PKGBUILD（librime / libxime 两个包）。
+          su builder -c "cd '$GITHUB_WORKSPACE/packaging/arch' && XIME_ENGINE='${{ matrix.engine }}' makepkg --nodeps --nocheck --noconfirm"
 
       # 装上验证：daemon 必须能按 rpath 找到随包分发的语音库，
       # 并确认方案数据 / DBus 服务到位；namcap 只作提示。
@@ -354,6 +462,16 @@ jobs:
           namcap packaging/arch/*.pkg.tar.zst || true
           pacman -U --noconfirm packaging/arch/*.pkg.tar.zst
           ldd /usr/bin/xime-daemon
+          if [ "${{ matrix.engine }}" = "libxime" ]; then
+            if ldd /usr/bin/xime-daemon | grep -q librime; then
+              echo "::error::libxime 版 Arch 包链接了 librime"; exit 1
+            fi
+            pacman -Qi xime-libxime | grep -q '^Depends On.*librime' \
+              && { echo "::error::libxime 版 Arch 包依赖了 librime"; exit 1; }
+          else
+            ldd /usr/bin/xime-daemon | grep -q librime \
+              || { echo "::error::librime 版 Arch 包没有链接 librime"; exit 1; }
+          fi
           test -x /usr/bin/xime-launcher
           test -f /usr/share/dbus-1/services/org.xime.Xime.service
           test -f /usr/share/xime/rime-data/wubi86.schema.yaml
@@ -362,13 +480,15 @@ jobs:
       - name: Upload Arch package
         uses: actions/upload-artifact@v4
         with:
-          name: xime-arch
+          name: xime-arch-${{ matrix.engine }}
           path: packaging/arch/*.pkg.tar.zst
           if-no-files-found: error
 
       # AUR 提交物：PKGBUILD + .SRCINFO + install 钩子（pkgver 已按 tag 覆写），
-      # 解开直接推到 aur.archlinux.org 的空仓库里即可。
+      # 解开直接推到 aur.archlinux.org 的空仓库里即可。AUR 只收默认引擎版
+      # （librime）；libxime 版只作为 Release 附件。
       - name: Generate AUR metadata
+        if: matrix.engine == 'librime'
         run: |
           cd packaging/arch
           su builder -c "cd '$GITHUB_WORKSPACE/packaging/arch' && makepkg --printsrcinfo" > .SRCINFO
@@ -390,6 +510,7 @@ jobs:
             PKGBUILD .SRCINFO xime.install
 
       - name: Upload AUR files
+        if: matrix.engine == 'librime'
         uses: actions/upload-artifact@v4
         with:
           name: xime-aur

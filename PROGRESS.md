@@ -1,8 +1,37 @@
 # XimeChe（曦码·澈输入法）开发进度
 
 ## 当前状态
-**rime-wubi 方案数据改为安装时下载 release 包（2026-12-01）。**
 
+**双引擎（librime / libxime）+ 四变体打包（2026-12-07）。**
+
+`libximecore` 已改名 libimedesktop，并新增纯 Rust 引擎 libxime。本仓完成适配：
+
+- **daemon 改用 `xime-rime` 门面**：`rime.rs` 不再直接引用 `librime` crate，
+  `wayland.rs` / `user_dict.rs` / `key_probe` 的会话与 levers 调用全部走
+  `xime_rime`；`build.rs` 的 rpath 路径改为 `../libimedesktop`。
+- **feature**：`xime-daemon` / `xime-setup` / `xime-clipboard` / `xime-pack` 都有
+  `librime`（默认）/ `libxime`，workspace 依赖统一 `default-features = false`。
+  `XIME_ENGINE=libxime ./dev-install.sh` 可直接装纯 Rust 版。
+- **打包四变体**：`xime` / `xime-cuda` / `xime-libxime` / `xime-libxime-cuda`；
+  `build-deb.sh` 支持 `all`；deb 的 libxime 变体 Depends 不含 `librime1`。
+  release.yml 的 deb matrix 四行、rpm/arch 两种引擎、便携包两份；CI 增加
+  libxime job（构建 + clippy + 依赖图断言）和两种引擎的 CPU deb。
+- **上游配套**（libimedesktop `fc46442` / `698b9a5`，已推送）：`xime-rime` 的 libxime 依赖从
+  `path` 改成固定 rev 的 git（否则 git checkout 里路径不存在）；新增
+  `sync_user_data`；`xime-speechd` 增加 librime/libxime feature，纯 Rust 包里的
+  语音进程也不会再链回 librime。
+- **中英状态**：统一读 `get_option("ascii_mode")`（libxime 的 status 不携带该
+  字段）；libxime 首次部署在后台进行，启动瞬间可能暂时无候选；`redeploy`
+  走 `start_maintenance(true)` 的同步部署（上游 `698b9a5`），托盘的「重新
+  部署」在两种后端上都真正生效。
+
+验证：两种 feature 的 `cargo check` / `clippy` / rime 测试（含 redeploy）通过；
+`cargo tree -i librime` 在 libxime 构建下无此包；`build-deb.sh all` 产出四个 deb
+并通过引擎/语音/方案数据自检；用本地 bare 仓库模拟 CI 的 git 依赖解析 +
+`cargo check --locked`（libxime）通过；全部脚本 `bash -n`、两个 workflow YAML
+可解析。
+
+**rime-wubi 方案数据改为安装时下载 release 包（2026-12-01）。**
 上游 `kingzcheung/rime-wubi` 发布了 2.2.2；按需求把 `rime-wubi/` 从 git 子模块改成
 「安装/打包时下载 + sha256 校验」，并使用 `-extra` 包（带拼音增强词库）。
 
@@ -50,7 +79,7 @@ GPU 推理 145 ms（编码 32 + 解码 113），文本与 CPU/参考逐字相同
 之前总开关只影响设置页：关掉之后已经拉起的 `xime-speechd` 仍然常驻（进程 +
 装载着的 1–2 GB 权重），按住右 Ctrl 还会把它重新拉起来。
 
-- **speechd 自己盯开关**（libximecore `xime-speechd`）：启动时先读一次
+- **speechd 自己盯开关**（libimedesktop `xime-speechd`）：启动时先读一次
   `speech.toml`，关闭态直接退出、不建 socket；运行期每 2 秒复读一次，关闭就
   `service.shutdown()`（停采集 + 卸引擎）→ 删 socket → 退出，与协议里的
   `Request::Shutdown` 同一套收尾。配置缺失/损坏按「开启」处理，不会误杀。
@@ -63,7 +92,7 @@ GPU 推理 145 ms（编码 32 + 解码 113），文本与 CPU/参考逐字相同
   「关闭 → 服务退出 → 再打开」之后永远连不上）；关闭总开关时先停试听再写
   配置，避免误报「服务未运行」。
 - **dev-install.sh**：安装前 `pkill xime-speechd`，旧实例不会继续占内存。
-  注意 speechd 默认跳过重建，改了 libximecore 要 `XIME_SPEECH_REBUILD=1`。
+  注意 speechd 默认跳过重建，改了 libimedesktop 要 `XIME_SPEECH_REBUILD=1`。
 
 验证：`cargo test -p xime-speechd`（3 项：开关判定 / 参数解析 / --help）；
 真进程 e2e：起服务 → `enabled=false` → 2 秒内退出且 socket 已删；启动即关闭 →
@@ -72,7 +101,7 @@ GPU 推理 145 ms（编码 32 + 解码 113），文本与 CPU/参考逐字相同
 
 **跨设备剪贴板 P2P：设备库落 xime.db、设置页显示在线状态（2026-11-26）。**
 
-libximecore `4622164..494da09` 把已配对设备从 `xime-p2p` 协议库搬进统一库
+libimedesktop `4622164..494da09` 把已配对设备从 `xime-p2p` 协议库搬进统一库
 `xime.db` 的 `p2p_peers` 表（schema v8），`xime-p2p` 同步升到 `db9dbc8`
 （存储移出 + 配对发现独立端口）。XimeChe 侧跟着改：
 
@@ -84,7 +113,7 @@ libximecore `4622164..494da09` 把已配对设备从 `xime-p2p` 协议库搬进�
   （`ts/running/did/port/peers[]`，0600 + tmp+rename）；没起节点时写
   `running:false`，进程退出也补一条。设置程序的「设备关联」页按这份快照显示
   每台在线 / 附近 / 离线，读不到就是「未知」——不会把「输入法没跑」画成离线。
-- **路径统一**：daemon 的 `p2p_dir()` 与 libximecore `p2p_dir()` 都指向
+- **路径统一**：daemon 的 `p2p_dir()` 与 libimedesktop `p2p_dir()` 都指向
   `~/.config/xime/p2p`，设备库都是 `~/.config/xime/xime.db`，两个进程看到同一份。
 - **不做 peers.json 迁移**：协议库曾加过又回滚；P2P 是 0.2.3 之后才进仓库的
   （尚未随 tag 发布），没有已发布的旧表需要导入，等真发版前再补。
@@ -95,7 +124,7 @@ libximecore `4622164..494da09` 把已配对设备从 `xime-p2p` 协议库搬进�
 
 **语音引擎支持第二个模型族：Fun-ASR-Nano（2026-11-19 晚）。**
 
-libximecore 的 `xime-infer` 现在按模型族分目录（`asr/qwen3_asr`、`asr/fun_asr`），
+libimedesktop 的 `xime-infer` 现在按模型族分目录（`asr/qwen3_asr`、`asr/fun_asr`），
 `xime-speech-service` 按模型目录里的 `config.json` 自动派发。**本仓库无需改代码**：
 
 - 输入法只链 `xime-speech-service` 的客户端半（`protocol` + `transport`），
@@ -171,7 +200,7 @@ GPU）/ 9.3 s（1.66×，CPU）。与 transformers 参考实现三层对拍一�
 **上一项：语音输入重新接入（PTT，整段识别）**（2026-11-18 早）。
 
 `136418a` 曾把语音整个屏蔽（sherpa-onnx 构建要联网拉预编译包），只留下交互层
-与占位的 `speech.rs`。libximecore 现在用 candle 重做了引擎（`xime-infer` 的
+与占位的 `speech.rs`。libimedesktop 现在用 candle 重做了引擎（`xime-infer` 的
 Qwen3-ASR），并把模型与麦克风挪到**独立进程** `xime-speechd`，输入法只通过
 Unix socket 说 JSON 行——正好解决「1.9GB 权重常驻输入法」「推理崩溃连累打字」
 「麦克风授权落错进程」三个问题。这次只换引擎、恢复入口，不动交互层。
@@ -230,7 +259,7 @@ text-input-v3（Pop!_OS 24.04 自带 6.4）；原生 libcosmic 应用 IME 不完
 （cosmic-epoch#2174）。
 
 **上一项：修复「复制了却不在剪贴板历史里」：设置页快照不刷新**（2026-11-17 晚，上游
-libximecore `6aaef86`）。
+libimedesktop `6aaef86`）。
 
 现象是用户复制后设置页「剪贴板」看不到新条目。实测**写入是好的**：日志有
 `xime_clipboard::watcher: Clipboard captured: N chars`，`xime.db` 里也能查到
@@ -275,7 +304,7 @@ true + 旧对端 false」两条事件验证。
 **改动**：
 1. libximep2p `1eddeb6`（已推送）：`pair_session.rs` 重写身份加载 + 两个测试
    （8 线程并发首启收敛到同一 did、截断文件仍能恢复）。
-2. XimeChe `1c38c41` / libximecore `401dafd`：`xime-p2p` pin 同步升到
+2. XimeChe `1c38c41` / libimedesktop `401dafd`：`xime-p2p` pin 同步升到
    `1eddeb6`。
 3. daemon `clipboard_sync.rs`（`1d9ba0c`）：`peer_connected: bool` →
    `peers_online: HashSet<String>`，直连可用判断统一走 `p2p_online()`。
@@ -283,7 +312,7 @@ true + 旧对端 false」两条事件验证。
 **验证**：workspace 测试全过（`clipboard_sync` 32 项，含新增换对端用例；
 libximep2p 10 项）；两仓 `clippy --all-targets --all-features -D warnings`
 干净；`cargo check --manifest-path crates/xime-setup/Cargo.toml --features
-pair-page`（libximecore）通过。
+pair-page`（libimedesktop）通过。
 
 **下一步**：
 - 重新登录 Plasma 后确认双机同步仍正常（本机 loopback 已覆盖协议路径）。
@@ -292,9 +321,9 @@ pair-page`（libximecore）通过。
   修法需要「save 前 reload 再合并本进程改动」，属上游 store 语义改动。
 
 ## 此前：剪贴板存储并轨到 xime.db（2026-11-17）
-**剪贴板存储并轨到 xime.db（跟进 libximecore `cda319b`）**（2026-11-17）。
+**剪贴板存储并轨到 xime.db（跟进 libimedesktop `cda319b`）**（2026-11-17）。
 
-**背景**：libximecore 把剪贴板从 `clipboard.db` 迁进统一库 `xime.db`
+**背景**：libimedesktop 把剪贴板从 `clipboard.db` 迁进统一库 `xime.db`
 （`xime-config::clipboard_store`，schema v7）。本仓 daemon 仍在写
 `clipboard.db`，设置程序读 `xime.db`：设置页历史停在迁移快照，新复制的条目
 永远不出现。迁移还会把旧库改名为 `clipboard.db.migrated`，而 daemon 已持有
@@ -321,13 +350,13 @@ pair-page`（libximecore）通过。
 ## 历史状态
 **屏蔽语音输入，移除 sherpa-onnx**（2026-11-16）。
 
-**背景**：libximecore 最新提交 `698547f` 把 `xime-speech` 的 sherpa-onnx 从
+**背景**：libimedesktop 最新提交 `698547f` 把 `xime-speech` 的 sherpa-onnx 从
 1.13.8 升到 2.0.1；本机访问 GitHub Releases 失败，`sherpa-onnx-sys` 的构建
 脚本下载预编译包时直接 panic，`cargo check` 整条构建链中断。项目已决定本地
 推理统一改用 candle（`xime-infer`），不再保留 sherpa。
 
 **改动**：
-1. libximecore 删除 `xime-speech`（唯一的 sherpa-onnx 消费者），从
+1. libimedesktop 删除 `xime-speech`（唯一的 sherpa-onnx 消费者），从
    workspace members / default-members / README 同步移除；`xime-infer`
    （candle）保留。
 2. XimeChe 移除 `xime-speech` 依赖；[speech.rs](crates/xime-daemon/src/speech.rs)
@@ -393,7 +422,7 @@ dev-install 已装。**待实机**：重启 daemon 后按住左右方向键确�
 
 **接入：剪贴板同步的通道模型 / 系统剪贴板 / 自动模式**（2026-11-11）。
 
-**背景**：libximecore 的剪贴板页已把「关闭 / 自动 / 同步插件 / 设备互传」改成
+**背景**：libimedesktop 的剪贴板页已把「关闭 / 自动 / 同步插件 / 设备互传」改成
 两个独立开关，配置从单选 `transport` 改为有序 `channels` 数组；libximep2p 也
 补了公告角色、连上补发与发现阶段重读配对表。daemon 仍按旧契约读 `transport`，
 选中「设备互传」会静默按插件跑；远端内容只进 `clipboard.db`，别的应用里
@@ -415,9 +444,9 @@ dev-install 已装。**待实机**：重启 daemon 后按住左右方向键确�
    `Cargo.lock` 从两份合并为一份。
 5. 公告端口 UDP 47822 用 `SO_REUSEADDR` 共享：输入法常驻节点与设置程序
    「输入配对码」可同时监听。libximep2p `ca07a02` 已推送；workspace 的
-   `xime-p2p` rev 指向它，libximecore 的 setup-lib pin 同步升到同一提交
+   `xime-p2p` rev 指向它，libimedesktop 的 setup-lib pin 同步升到同一提交
    （`cda992c`），本地临时 patch 已移除。
-6. `xime-setup` 的词典 `restore/export/import` 回调跟随 libximecore 改为
+6. `xime-setup` 的词典 `restore/export/import` 回调跟随 libimedesktop 改为
    `Result`（此前 `cargo build` 直接失败），DBus 失败原因会带回设置页。
 
 **验证**：`cargo test --workspace` 全绿（clipboard_sync 31 项，含真实 P2P
@@ -457,7 +486,7 @@ KWallet 锁着时插件配置加密会弹解锁框，测试需 `dbus-run-session
 5. **配置热重载**：setup 改完配置只写文件、不通知 daemon，桥线程每轮比
    `clipboard_sync.toml` 的 mtime，变了就重选后端——否则要重启输入法才生效。
 6. 依赖：workspace 增加 `xime-p2p`（git libximep2p，rev `bdf5f39`，与
-   libximecore 的 pin 一致，cargo 才能合并成一份）。
+   libimedesktop 的 pin 一致，cargo 才能合并成一份）。
 
 **验证**：19 个 `clipboard_sync` 测试全过，其中两个是**真实 P2P 环回**
 （本机起一对已配对节点，走 Noise IK 握手 + 加密帧）：A 推 `p2p hello` →
@@ -476,7 +505,7 @@ B 的 `clipboard.db` 收到；A 不收录自己的推送；另测配置 mtime �
 **此前：修复安装脚本写死 `target/release`**（2026-11-09）。
 
 **现象**：`./dev-install.sh` 编译完成后报
-`install: 对 'XimeChe/../libximecore/target/release/xime-sync-server' 调用 stat 失败`。
+`install: 对 'XimeChe/../libimedesktop/target/release/xime-sync-server' 调用 stat 失败`。
 
 **根因**：`~/.cargo/config.toml` 设了全局 `[build] target-dir = /home/kkch/.cargo/target`，
 所有 Rust 项目的产物都落在那里，而 `dev-install.sh` / `install.sh` /
@@ -485,7 +514,7 @@ B 的 `clipboard.db` 收到；A 不收录自己的推送；另测配置 mtime �
 **修复**：三个脚本都改成先用
 `cargo metadata --format-version 1 --no-deps --manifest-path <manifest>` 读
 `target_directory`（该字段已包含配置解析结果），读不到才回退 `<manifest 同级>/target`；
-`dev-install.sh` 分别解析本仓与 libximecore 两套（同步服务端在后者）。
+`dev-install.sh` 分别解析本仓与 libimedesktop 两套（同步服务端在后者）。
 语音运行库的 `sherpa-onnx-prebuilt` 查找同步改为 `$TARGET_DIR` 下。
 
 顺带修掉两个同源问题（都在全新机器上必现）：
@@ -505,7 +534,7 @@ B 的 `clipboard.db` 收到；A 不收录自己的推送；另测配置 mtime �
 `libsqlite3-sys links to the native library sqlite3, but it conflicts with a
 previous package`。
 
-**根因**：`libximecore` 的 `xime-config` 已升级到 `rusqlite 0.41.1`
+**根因**：`libimedesktop` 的 `xime-config` 已升级到 `rusqlite 0.41.1`
 （`libsqlite3-sys 0.39.x`），而本仓 `xime-clipboard` 仍钉着 `rusqlite 0.32`
 （`libsqlite3-sys 0.30.x`）。`libsqlite3-sys` 声明了 `links = "sqlite3"`，
 依赖图里只允许一份，二者无法共存。
@@ -515,12 +544,12 @@ previous package`。
    Cargo.toml 里加注释说明与 `xime-config` 必须同版本；`store.rs` 的
    `Connection`/`params!`/`OptionalExtension` API 在 0.41 无破坏性变化，
    13 个既有测试全部通过。
-2. 顺带修掉本地 `libximecore` 新版 `AppMetadata` 新增字段导致的编译错误：
+2. 顺带修掉本地 `libimedesktop` 新版 `AppMetadata` 新增字段导致的编译错误：
    `xime-setup` 与 `xime-daemon` 补上 `settings_name` / `subtitle` /
    `tagline` / `homepage`（此前 `cargo update` 拉取新 git 提交后暴露）。
 
 验证：`cargo build` 通过，`cargo clippy --all-targets --all-features -D warnings`
-仅剩 `libximecore` 内部 `Nonce::from_slice` 的弃用告警（外部 crate，非本仓），
+仅剩 `libimedesktop` 内部 `Nonce::from_slice` 的弃用告警（外部 crate，非本仓），
 `cargo test -p xime-clipboard` 13 passed。
 
 **此前：修复修饰键转发把系统级 Ctrl 卡死**（2026-10-27）。
@@ -667,7 +696,7 @@ xime.custom.yaml 供复测取证（排障后可关）。
   `MenuAction::ToggleSpeech` → `DaemonCommand::ToggleSpeech`；IM 未激活时
   拒绝并桌面通知——commit 需要 text-input 上下文，盲录只会丢文本）；
   快捷键 Ctrl+Alt+V（IM 激活时键盘路径拦截，`is_voice_toggle_hotkey` 纯
-  函数 + 测试；硬编码绑定，配置化等 libximecore hotkeys 缺键继承语义修复
+  函数 + 测试；硬编码绑定，配置化等 libimedesktop hotkeys 缺键继承语义修复
   后一并做）；候选栏 🎙️ 卡片（原有）。听写中模态：Esc = 停止收尾，其余
   按键吞掉（孤儿释放抑制）；点击悬浮层 = 停止（im_v1 指针 Enter 判别
   来源 surface，`PointerEvent` 新增 `on_voice` 字段）。
@@ -683,12 +712,12 @@ xime.custom.yaml 供复测取证（排障后可关）。
 
 ## 本次变更一（2026-10-07）：面向分发的日志改造
 
-- **log_level 配置项**（libximecore b955ba5）：`xime.yaml` 设
+- **log_level 配置项**（libimedesktop b955ba5）：`xime.yaml` 设
   `log_level: debug` 即可让自家 crate 出按键级日志——此前用户无法给
   DBus 激活进程设 RUST_LOG，"按键没反应"类问题无法从用户日志取证。
   三方库固定 info（cosmic_text 每帧 debug 会拖慢按键线程）；RUST_LOG
   优先且不被 ReloadStyle 热重载冲掉（不注册句柄）；ReloadStyle 触发
-  热生效。libximecore 新增 `atomic_write`（见变更二）。
+  热生效。libimedesktop 新增 `atomic_write`（见变更二）。
 - **panic hook**：panic 落文件日志（DBus 激活进程 stderr 用户看不到；
   non_blocking 暴死丢缓冲），默认 hook 保留（journal 侧）。
 - **启动日志带版本号**，用户提交日志可对版本。
@@ -737,12 +766,12 @@ xime.custom.yaml 供复测取证（排障后可关）。
 - [P2] schema_dict 缓存命中路径整读码表比签名 + 全量 clone：改 stat
   判定 + 借用过滤只 clone 命中子集。
 - [P2] custom_phrase/recent_usage/speech 配置非原子写：统一走
-  libximecore `atomic_write`（tmp+rename，0600）。
+  libimedesktop `atomic_write`（tmp+rename，0600）。
 - [P2] speech：命令 drain 丢弃模型管理命令 → 回灌队列；删除守卫漏
   Loading → 改 state != Idle 拒绝；模型 id 未清洗拼路径 → sanitize；
   下载检查与占位 TOCTOU → 同锁内占位。
 
-**libximecore**
+**libimedesktop**
 - [P1] 插件 Promise settle 自旋不查 deadline：永不落定的 Promise 绕过
   全部超时机制忙等宿主线程。循环内补 deadline_expired。
 - [P2] 沙箱 eval/Function 可经 Function.prototype.constructor 绕过：
@@ -780,7 +809,7 @@ block_on 托盘调用、单目录模型、clean_exit _exit(0)、launcher 看门�
   （预先存在，与本批改动无关）
 
 **验证**：两仓库 clippy -D warnings 零警告；XimeChe 203 测试全过；
-libximecore 触及 crate 89 过 1（即上述预存探针）。真机回归项：菜单
+libimedesktop 触及 crate 89 过 1（即上述预存探针）。真机回归项：菜单
 按钮点击、CapsLock 场景空格/字根、托盘 Exit 无 coredump、语音中切窗。
 
 ## 本次变更（2026-10-07 早）：托盘中英状态同步修复
@@ -859,7 +888,7 @@ HealScheduler 节奏测试）；实机演练「DBus Shutdown → 无 coredump �
 - **DBus 新增 6 方法**：GetSpeechStatus（JSON 快照，字段逐字对齐
   speech_models::SpeechServerStatus）/ DownloadSpeechModel /
   DeleteSpeechModel / SelectSpeechModel / SpeechTestStart / SpeechTestStop
-- **libximecore**：voice 页解除 Windows 门控（voice-page feature 即可；
+- **libimedesktop**：voice 页解除 Windows 门控（voice-page feature 即可；
   WinRT 听写保持 windows 双门）；SpeechServerStatus/Entry 补
   Deserialize；**librime-sys2 rpath 合并单条**（lld 下多条 -rpath 互相
   覆盖——曾致 daemon 链接系统 librime 启动崩溃，含 $ORIGIN 语音库位）
@@ -870,7 +899,7 @@ HealScheduler 节奏测试）；实机演练「DBus Shutdown → 无 coredump �
 
 ## 本次变更（2026-10-04）：P10-M1 语音转文本核心链路
 
-- **依赖**：workspace 引入 libximecore 的 xime-speech（patch 到本地）；
+- **依赖**：workspace 引入 libimedesktop 的 xime-speech（patch 到本地）；
   daemon 增 reqwest(blocking)/tar/bzip2/libloading
 - **crates/xime-daemon/src/speech.rs**（新）：
   - 模型管理：首次使用自动下载 ModelScope tar.bz2（UA 必带，ModelScope
@@ -927,14 +956,14 @@ ListPanel 列表面板）整体废弃，按 XimeYao 现状重写：
 
 ## 上次变更（2026-10-01 晚）：单目录模型迁移（详见 DECISIONS.md 同日条目）
 
-- libximecore 新增 `xime_config::ensure_bundled_rime_data`（移植 XimeYao
+- libimedesktop 新增 `xime_config::ensure_bundled_rime_data`（移植 XimeYao
   `ensure_rime_data`）：首装全量、升级强更非 custom、弃用方案不强更；4 组单测
 - daemon/setup 启动时部署随包数据源 → `set_rime_paths(shared==user==rime 目录)`
 - `schema_dict` 去掉目录数组回退（P4 的临时补丁），回单目录签名
 - 真机迁移：方案文件全量落位 user 目录；userdb 96120 条词库、
   wubi86.custom.yaml、custom_phrase.txt 无损；词表 91397 条 40ms 正常
 
-## UI 冻结审查与修复（2026-10-01 晚，libximecore 7fb9519）
+## UI 冻结审查与修复（2026-10-01 晚，libimedesktop 7fb9519）
 
 审查全部 notify_* 回调调用上下文，修复两处实锤 UI 线程阻塞：
 1. **RimeSyncNow**：iced update() 里同步等 DBus（0.66s~数秒）→ 后台线程 +
@@ -949,7 +978,7 @@ ListPanel 列表面板）整体废弃，按 XimeYao 现状重写：
 
 | # | 功能点 | 提交 | 验证 |
 |---|--------|------|------|
-| P0 | 修复 Linux 构建（词典机制解除 Windows 门控 → `any(windows, dict-page)`；sherpa default-members 隔离） | libximecore 9c25bb1 | 两仓构建全绿 |
+| P0 | 修复 Linux 构建（词典机制解除 Windows 门控 → `any(windows, dict-page)`；sherpa default-members 隔离） | libimedesktop 9c25bb1 | 两仓构建全绿 |
 | P1 | 词典读路径（DBus ListUserDicts/ListDictEntries + with_user_dict_closed） | 70aa2c0 / d3d11ca | wubi86 96120 条 0.25s |
 | P2 | 词典写路径（UserDictOp：造词/删除 tombstone/备份/恢复/导出/导入） | a9569d5 | 造词→查→删→导出→备份→导入全链路 |
 | P3 | 快捷短语（custom_phrase 整表编辑 + translator patch 注入） | c38b57e | 保存→patch 注入→Deploy |
@@ -958,7 +987,7 @@ ListPanel 列表面板）整体废弃，按 XimeYao 现状重写：
 | P6 | 托盘方案切换菜单（当前项 ✓，点击切换） | 5c3852b | 已上线（托盘目视待用户） |
 | P7 | 部署结果桌面通知（freedesktop Notifications） | 6f024ce | Deploy 无错（弹窗待目视） |
 | P8 | 剪贴板 DB v3→v4（Android 对齐：图片/类型 7 列 + imageHash 索引） | 9ac1b44 | 真机 DB 迁移 v4、老数据完好 |
-| P9 | 插件配置加密 Linux keyring（Secret Service，AES-256-GCM 同格式） | libximecore a4d772d | 实机 enc: 加密+解密（KDE Wallet） |
+| P9 | 插件配置加密 Linux keyring（Secret Service，AES-256-GCM 同格式） | libimedesktop a4d772d | 实机 enc: 加密+解密（KDE Wallet） |
 
 **P10 语音转文本——下一个功能点**（本会话不做：端到端验证需用户对麦克风
 说话，无法独立闭环）。实施蓝图：
@@ -968,7 +997,7 @@ ListPanel 列表面板）整体废弃，按 XimeYao 现状重写：
   partial→finalize）；音频采集需选型（alsa crate 或 pipewire，16kHz mono
   pcm16 块喂流）；voice 页照词典页模式解除 windows 门控（speech_models 的
   server IPC 回调改 DBus 注入）；模型下载走 daemon（dbus 流度上报）
-- XimeYao 参考：`winxime-server` speech 模块 + libximecore voice.rs UI
+- XimeYao 参考：`winxime-server` speech 模块 + libimedesktop voice.rs UI
 
 **插队核对项**（XimeYao 修过的 bug，Linux 是否同现待实测）：
 「中文态 Shift+符号键无法上屏」「剪贴板拉取内容不入历史」。
@@ -991,7 +1020,7 @@ ListPanel 列表面板）整体废弃，按 XimeYao 现状重写：
 - **zbus 陷阱**：object server 不在 tokio 上下文，`spawn_blocking` panic
   → 方法永不回包（busctl 超时实锤）；改 std::thread + tokio oneshot
 - setup 薄壳注册 `set_notify_dict_list/entries` 回调走 DBus（JSON 传输，
-  libximecore 结果类型补 `serde::Deserialize`）
+  libimedesktop 结果类型补 `serde::Deserialize`）
 - **实机验证**：wubi86 total=96120 词条 0.25s 返回；query=ni 命中 163；
   会话重建后 SelectSchema true；daemon 46 测试（+4）、全仓 185 全绿
 
@@ -1006,7 +1035,7 @@ ListPanel 列表面板）整体废弃，按 XimeYao 现状重写：
 2. ureq 3 默认把 ≥400 状态码当 `Err(StatusCode)` → 宿主实现失败路径返回
    null → 插件只看到泛化 "请求失败"，401/404/503 的区分逻辑全部失效
 
-**修复**（libximecore a06f864）：http 层迁移 `reqwest blocking`
+**修复**（libimedesktop a06f864）：http 层迁移 `reqwest blocking`
 （rustls-tls-native-roots + gzip，无方法白名单、任意状态码返回响应对象）：
 - xime-plugin host.http.request：共享 OnceLock<Client>（blocking 实例内建
   runtime 线程须复用），超时改按请求 timeout（原 timeout_global 语义）
@@ -1027,7 +1056,7 @@ KWin 崩溃重拉比 install 快，需核对进程启动时间晚于二进制 mt
 `ClipboardSyncSettingsScreen` 的语义是：下拉列出全部已安装同步插件，选中
 即激活（其余停用），引擎只跑选中的那个。
 
-**libximecore 侧**（xime-setup）：
+**libimedesktop 侧**（xime-setup）：
 - `scan_clipboard_sync_plugins` 列出全部已安装 clipboard_sync 插件（不再
   过滤 enabled，对齐 Android `getAllInstalledPlugins` 按分类过滤），
   `ClipboardSyncPluginInfo` 新增 `enabled` 字段，下拉中停用项显示
@@ -1047,7 +1076,7 @@ KWin 崩溃重拉比 install 快，需核对进程启动时间晚于二进制 mt
   遍历全部插件
 - 新增 5 个单元测试（开关关闭/偏好生效/空与失效回落/跳过停用与其他类型/解析）
 
-**验证**：libximecore 145 测试 + clippy --all-features -D warnings 全绿；
+**验证**：libimedesktop 145 测试 + clippy --all-features -D warnings 全绿；
 XimeChe 全 workspace 测试（daemon 42，+5）+ clippy 全绿。**真机已验证**
 （2026-09-28 晚 dev-install + DBus 重启）：写 toml enabled+plugin_id →
 ReloadPlugins → 日志 `Sync bridge: 1/1`（仅选中插件）；enabled=false →
@@ -1057,9 +1086,9 @@ plugin host 2/2 全绿；安装 webdav-clipboard-sync 1.1.0 供下拉选择。
 ## 插件系统迁移：Lua → QuickJS（2026-09-27）
 
 **背景**：xime 3.0（Android）插件系统已从 Lua 换成 QuickJS（插件用 TS 编译成
-IIFE main.js），libximecore 作为跨端契约单一来源必须跟进，否则两端插件生态割裂。
+IIFE main.js），libimedesktop 作为跨端契约单一来源必须跟进，否则两端插件生态割裂。
 
-**libximecore 侧**（改动集中在 xime-plugin crate）：
+**libimedesktop 侧**（改动集中在 xime-plugin crate）：
 - 依赖：mlua → quickjs-rusty 0.14.0（serde+bigint feature，0.14 的 serde 模块
   依赖 bigint 代码路径）；新增 sha1（Android 3.0 的 crypto.hmacSha1 契约）、
   libquickjs-ng-sys（中断处理器签名）
@@ -1088,7 +1117,7 @@ IIFE main.js），libximecore 作为跨端契约单一来源必须跟进，否�
   YAML 兼容回落）；clipboard_sync 测试：FAKE_SYNC_LUA → JS 分组契约，
   call_fn → call_plugin_fn
 
-**验证**：libximecore 33 个 xime-plugin 测试 + workspace 全量（含 xime-setup-lib）
+**验证**：libimedesktop 33 个 xime-plugin 测试 + workspace 全量（含 xime-setup-lib）
 全绿；XimeChe daemon 37 测试全绿；两仓库 clippy -D warnings 全绿。
 
 **已知限制（后续阶段）**：ws/SSE/stream/ASR emit 桥未实现（流式 ASR 插件暂
@@ -1187,7 +1216,7 @@ alt-tab 切走再切回。
 
 遗留待验证：安装真实 webdav-clipboard-sync 插件跑通同步；快捷发送条目需先有 code
 （面板 ＋ 按钮添加的条目 code 为空，编码管理 UI 待 xime-setup）。
-1. **network.hosts 白名单强制**（libximecore xime-plugin，fail-closed）
+1. **network.hosts 白名单强制**（libimedesktop xime-plugin，fail-closed）
    - 未声明网络能力 → host.http.request 全部拒绝；声明 hosts → 仅白名单域名
      （归一化比较：去 scheme/路径/端口、忽略大小写）；allowCustomHosts: true → 放行
    - PluginRuntime::load 签名改为 manifest 驱动；测试 4 个（含 Lua 层拒绝路径）
@@ -1197,11 +1226,11 @@ alt-tab 切走再切回。
      （回声抑制：跳过自己刚推送的 hash；远端条目 upsert_and_trim 入库）
    - Lua 运行时在桥线程内创建；watcher 捕获经回调转发（spawn_watcher_with_callback）
    - 模拟远端插件测试：push 去重/pull 回声抑制/重载 5 个
-3. **host.clipboard / host.quickSend 只读 API**（libximecore host_api.rs，能力门禁）
+3. **host.clipboard / host.quickSend 只读 API**（libimedesktop host_api.rs，能力门禁）
    - ClipboardReadApi/QuickSendReadApi trait（宿主实现、运行时消费，依赖反转）
    - manifest capabilities 强类型解析 RuntimeCaps；声明 clipboard_read/quick_send_read
      且宿主提供实现才注入，否则 host.* 不可见；daemon 侧 ClipboardStore 适配器
-4. **text_committed 下行事件**（libximecore deliver_event + daemon 广播）
+4. **text_committed 下行事件**（libimedesktop deliver_event + daemon 广播）
    - 仅 manifest capabilities.events 订阅且实现 onPluginEvent 的插件被调用
    - daemon 全部上屏路径广播：Rime 提交、表情/符号面板（键盘+点击）、
      剪贴板/快捷发送列表提交（键盘+点击）
@@ -1328,8 +1357,8 @@ alt-tab 切走再切回。
 1. **插件热重载机制**
    - 设置程序插件变更（安装/卸载/启停）→ DBus `ReloadPlugins` → daemon `PluginHost::reload()`
    - 兜底：`;` 触发 emoji 面板前自动 reload，daemon 早于插件安装启动时也能用
-   - libximecore 新增 `set_notify_reload_plugins` 回调，state.rs 插件任务完成后触发
-2. **插件下载即安装**（libximecore xime-setup）
+   - libimedesktop 新增 `set_notify_reload_plugins` 回调，state.rs 插件任务完成后触发
+2. **插件下载即安装**（libimedesktop xime-setup）
    - 插件下载改为下载到临时文件后立即 `install_from_zip`，删除 .xipk，不再需要手动"安装"
    - 修复 `download_file` 未创建父目录导致 "no such file or dir"
 2. **daemon 插件宿主**（crates/xime-daemon/src/plugin_host.rs）
@@ -1340,14 +1369,14 @@ alt-tab 切走再切回。
    - 中文态按 `;` 进入 emoji 面板（需已安装 emoji 类插件）
    - 字符实时搜索、BackSpace 删词、数字键选择上屏、Return/Space 高亮上屏、Escape 退出
    - `emoji_select_index` 纯函数 + 测试
-4. **设置侧边栏新增"插件管理"页**（libximecore xime-setup）
+4. **设置侧边栏新增"插件管理"页**（libimedesktop xime-setup）
    - 已安装插件列表：类型图标 + 名称 + 版本 + 启用开关 + 卸载（二次确认）
 
 ## 本次变更（2026-08-15）
 1. **项目改名 XimeChe（曦码·澈输入法）**
    - git remote → `git@github.com:ximeiorg/XimeChe.git`
    - README/DECISIONS/PROGRESS 标题、Cargo.toml repository、desktop 文件中文名
-2. **libximecore 应用元数据参数化**（crates/xime-config/src/metadata.rs）
+2. **libimedesktop 应用元数据参数化**（crates/xime-config/src/metadata.rs）
    - 新增 `AppMetadata` + `set_app_metadata()`（默认 Xime 兼容）
    - 参数化配置路径（`~/.config/xime`、`/usr/share/xime`、`~/.local/share/xime`）、librime distribution/app 标识、`xime.yaml` 文件名、`Xime::SchemaConfigManager` generator_id
    - librime 新增 `deploy_all_with_config()`，保持 `deploy_all()` 兼容
@@ -1372,9 +1401,9 @@ alt-tab 切走再切回。
 
 
 ## 本次变更（2026-08-09）
-1. **libximecore 同步到 Iced 版本**（`xime-setup-lib` 用 `iced` 重写，自带 `[[bin]]`）
-   - 本地 libximecore pull 到 origin/main
-   - 修复 libximecore `Cargo.toml`：`windows` 依赖改为 `[target.'cfg(windows)']`，解决 Linux 上 windows-future 0.3.2 编译失败
+1. **libimedesktop 同步到 Iced 版本**（`xime-setup-lib` 用 `iced` 重写，自带 `[[bin]]`）
+   - 本地 libimedesktop pull 到 origin/main
+   - 修复 libimedesktop `Cargo.toml`：`windows` 依赖改为 `[target.'cfg(windows)']`，解决 Linux 上 windows-future 0.3.2 编译失败
 2. **xime-setup 薄壳适配**（crates/xime-setup）
    - 移除 gpui/gpui_platform 依赖，改用 `iced` + `xime_setup_lib::run()`
    - main.rs 保留单例锁和 DBus 通知，新增 `set_notify_select_schema` 回调
@@ -1387,7 +1416,7 @@ alt-tab 切走再切回。
    - 2.1.2 删除了 `xime.custom.yaml`、`xime.yaml`、`rime.lua`
    - install.sh/dev-install.sh 移除对 `xime.custom.yaml` 的安装
    - 新增 handwriting.schema.yaml、t9_pinyin.schema.yaml（随通配符自动安装）
-6. **Rime 数据目录参数化，仅使用 rime-wubi 方案**（libximecore dd5d54e）
+6. **Rime 数据目录参数化，仅使用 rime-wubi 方案**（libimedesktop dd5d54e）
    - xime-config 新增 `set_rime_paths(RimePaths)` 接口，shared/user 目录由宿主应用注入，移除 `/usr/share/rime-data` 硬编码
    - daemon main.rs / setup 薄壳 main.rs 解析 rime-wubi 目录（dev: `~/.local/share/xime/rime-data`，系统: `/usr/share/xime/rime-data`）并注入
    - install.sh/dev-install.sh 把 rime-wubi 完整安装（含 default.yaml/symbols.yaml + lua/）到 shared 目录
@@ -1514,15 +1543,17 @@ alt-tab 切走再切回。
 - **workspace 合计**: 237 tests（`cargo test --workspace`）
 
 ## 下一步
-1. **剪贴板同步双机实测**（见下节；本机 loopback 已覆盖协议路径）
-2. **GNOME 实机验证 v2 后端**（输入、候选窗定位、Shift 切换、锁屏恢复）
-3. GNOME 自启动机制（XDG autostart 或 systemd user unit，直接启动 xime-daemon）
-4. 测试 xime-setup（Iced 版）单例锁 + DBus 通知 + SelectSchema 切换方案
-5. 测试主题颜色实时更新功能（重新安装后验证）
-6. 测试 Ctrl 键字根显示功能
-7. 考虑为 xime-daemon/xime-launcher 添加集成测试
+1. **XIME_ENGINE=libxime 真机跑一遍**（部署、五笔候选、切方案、词典页、托盘
+   中英状态），记录 libxime 首次部署耗时与方案覆盖
+2. 确认 CI 能取到私有 libxime：把 `ximeiorg/libxime` 设为 public，或在仓库
+   secrets 配置 `LIBXIME_TOKEN`（workflow 已自动做 git URL 重写）；随后跑一次
+   Release workflow 验证四变体 + rpm/arch 的自动构建
+3. 剪贴板同步双机实测（见下节；本机 loopback 已覆盖协议路径）
+4. GNOME 实机验证 v2 后端（输入、候选窗定位、Shift 切换、锁屏恢复）
+5. GNOME 自启动机制（XDG autostart 或 systemd user unit，直接启动 xime-daemon）
+6. 测试 xime-setup（Iced 版）单例锁 + DBus 通知 + SelectSchema 切换方案
+7. 测试 Ctrl 键字根显示功能
 8. 修复 xime-predict 中 test_predict_basic 的分数范围断言
-9. 添加 xime-setup 组件测试（state.rs, theme.rs）
 
 ## 剪切板同步待完成功能
 1. **双机实测**：第二台设备配对（含「已开同步再配第二台」的 47822 场景）、

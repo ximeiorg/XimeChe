@@ -5,16 +5,23 @@ edition.workspace = true
 authors.workspace = true
 license.workspace = true
 
+[features]
+# xime-config 自己带引擎后端（它依赖 xime-rime），本 crate 不直接用 rime，
+# 但要保证单独构建它时后端有且只有一个。默认与 daemon 保持一致。
+default = ["librime"]
+librime = ["xime-config/librime"]
+libxime = ["xime-config/libxime"]
+
 [dependencies]
 tracing.workspace = true
-# 剪贴板存储复用 libximecore 的统一实现（xime.db），本 crate 不再直接依赖
+# 剪贴板存储复用 libimedesktop 的统一实现（xime.db），本 crate 不再直接依赖
 # rusqlite——那也顺带消掉了 libsqlite3-sys 的 links = "sqlite3" 冲突风险。
 xime-config.workspace = true
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 # 写回系统剪贴板：Linux 走 wl-clipboard-rs 的 data-control 后端，与
-# libximecore 设置程序、ximed 桌面端同一套实现。
+# libimedesktop 设置程序、ximed 桌面端同一套实现。
 arboard = { version = "3.7.0", features = ["wayland-data-control"] }
 
 [dev-dependencies]

@@ -85,7 +85,7 @@ echo "   Log out and back in. On COSMIC 1.9+, disable the on-screen keyboard fir
 echo "   cosmic-osk holds the only zwp_input_method_v2 slot, which starves any IME."
 echo ""
 echo "Voice input (optional):"
-echo "   Needs the separate daemon 'xime-speechd' (Qwen3-ASR, from libximecore)."
+echo "   Needs the separate daemon 'xime-speechd' (Qwen3-ASR, from libimedesktop)."
 if command -v xime-speechd >/dev/null 2>&1; then
     echo "   Found: $(command -v xime-speechd)"
 else

@@ -1,10 +1,10 @@
-//! 剪贴板 / 快捷发送存储——**全平台唯一实现**在 libximecore
+//! 剪贴板 / 快捷发送存储——**全平台唯一实现**在 libimedesktop
 //! （`xime-config::clipboard_store`，统一库 `xime.db`）。
 //!
 //! 本模块只做两件事：把 `xime_config::clipboard_store` 的 API 转出去，以及
 //! 提供输入法进程内的单例。
 //!
-//! **为什么不再自己建库**：libximecore 已把剪贴板从独立的 `clipboard.db`
+//! **为什么不再自己建库**：libimedesktop 已把剪贴板从独立的 `clipboard.db`
 //! 迁进统一库 `xime.db`（整库 schema v7，`clipboard_entries` 仍是 Android
 //! v4 列）。设置程序读 `xime.db`、daemon 还写 `clipboard.db` 时，两边的
 //! 界面表现是「面板看得见、设置页历史一片空白 / 一直停在旧快照」，而数据库
@@ -23,7 +23,7 @@ static STORE: OnceLock<Arc<ClipboardStore>> = OnceLock::new();
 
 /// 初始化全局存储（幂等，第二个调用直接返回已有实例）。
 ///
-/// 路径由 libximecore 决定（`xime.db` 与 Rime 用户目录同级），不再由本仓
+/// 路径由 libimedesktop 决定（`xime.db` 与 Rime 用户目录同级），不再由本仓
 /// 拼——设置程序用的是同一个函数，两边各算各的就会再次分叉。
 pub fn init() -> Arc<ClipboardStore> {
     STORE

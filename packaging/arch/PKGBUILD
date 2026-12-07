@@ -3,19 +3,36 @@
 #
 # 本地构建:  cd packaging/arch && makepkg -si
 # CI 会用 tag 覆盖 pkgver，仓库里保持与 Cargo.toml 的 version 一致即可。
+#
+# 引擎后端：默认 librime（C++）；`XIME_ENGINE=libxime makepkg -si` 打纯 Rust
+# 引擎版，包名变成 xime-libxime（两个包文件清单相同，互相冲突）。
 
-pkgname=xime
+if [ "${XIME_ENGINE:-librime}" = "libxime" ]; then
+    pkgname=xime-libxime
+else
+    pkgname=xime
+fi
 pkgver=0.2.0
 pkgrel=1
-pkgdesc="曦码 — 基于 Rime 引擎与自绘候选窗的 Wayland 中文输入法"
+if [ "${XIME_ENGINE:-librime}" = "libxime" ]; then
+    pkgdesc="曦码 — 纯 Rust libxime 引擎与自绘候选窗的 Wayland 中文输入法"
+else
+    pkgdesc="曦码 — 基于 Rime 引擎与自绘候选窗的 Wayland 中文输入法"
+fi
 arch=('x86_64' 'aarch64')
 url="https://github.com/ximeiorg/XimeChe"
 license=('GPL-3.0-or-later')
 # desktop-file-utils 不进 depends：它的 .desktop/MIME 缓存由 pacman 的
 # file trigger 钩子负责，.INSTALL 里不需要自己调（见 xime.install 注释）。
-depends=('librime' 'libxkbcommon' 'wayland' 'dbus' 'bzip2' 'gcc-libs' 'hicolor-icon-theme')
+if [ "${XIME_ENGINE:-librime}" = "libxime" ]; then
+    depends=('libxkbcommon' 'wayland' 'dbus' 'bzip2' 'gcc-libs' 'hicolor-icon-theme')
+    conflicts=('xime')
+else
+    depends=('librime' 'libxkbcommon' 'wayland' 'dbus' 'bzip2' 'gcc-libs' 'hicolor-icon-theme')
+    conflicts=('xime-libxime')
+fi
 makedepends=('cargo' 'rust' 'git' 'pkgconf' 'clang')
-install="$pkgname.install"
+install="xime.install"
 # 关闭 makepkg 的 LTO：默认 CFLAGS 会加 -flto=auto，ring 的 build script
 # 用 cc-rs 继承该标志编译自带 C 代码，产出 slim LTO 目标（符号表里只剩
 # __gnu_lto_slim）。rustc 链接时不带 -flto，LTO 插件不加载，bfd/lld 都无法
@@ -42,9 +59,14 @@ build() {
     # x86_64-linux-gnu 默认切到 rust-lld），bfd 对 GNU ld 行为最稳。
     # 放在 RUSTFLAGS 末尾以覆盖前面的 -fuse-ld。
     export RUSTFLAGS="${RUSTFLAGS:-} -C link-arg=-fuse-ld=bfd"
-    # 不用 --locked：libximecore 的 git 依赖在本地被 .cargo/config.toml patch
+    # 不用 --locked：libimedesktop 的 git 依赖在本地被 .cargo/config.toml patch
     # 成路径依赖，Cargo.lock 没有对应 git 条目，构建时需要联网解析。
-    cargo build --release
+    if [ "${XIME_ENGINE:-librime}" = "libxime" ]; then
+        cargo build --release --no-default-features --features libxime \
+            -p xime-daemon -p xime-launcher -p xime-setup
+    else
+        cargo build --release -p xime-daemon -p xime-launcher -p xime-setup
+    fi
 }
 
 package() {

@@ -44,3 +44,11 @@ xime-config.workspace = true
 # 「导入模型…」要选目录：与 lib 里的词典页同一套 portal 对话框，不引 GTK。
 [target.'cfg(target_os = "linux")'.dependencies]
 rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "async-std"] }
+
+[features]
+# 引擎后端必须与 xime-daemon 一致（设置页的部署/方案/词典管理直接读写
+# 同一套 rime 数据）。切换写法：
+#   cargo build -p xime-setup --no-default-features --features libxime
+default = ["librime"]
+librime = ["xime-setup-lib/librime", "xime-config/librime"]
+libxime = ["xime-setup-lib/libxime", "xime-config/libxime"]

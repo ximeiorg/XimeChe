@@ -1,13 +1,23 @@
-use librime::session::Session;
-use librime::traits::Traits;
+//! 输入法引擎封装。
+//!
+//! 具体后端由 `xime-rime` 的 feature 决定（见本 crate 的 `librime` /
+//! `libxime` feature），本模块只跟后端无关的 [`xime_rime::RimeEngine`] 门面
+//! 打交道，不再直接引用 C API。
+//!
+//! 为什么不用 `RimeEngine` 裸类型：daemon 的大部分调用点都在 `wayland.rs`，
+//! 那里只关心「当前有没有会话、按键结果、上下文/候选」。这里保留一层薄包装，
+//! 把「初始化失败」表示成 `Option`（老代码的语义：引擎不可用时 daemon 仍要
+//! 活着，托盘/设置页才能提示用户），并把设置项（如 ascii_mode）统一成
+//! 后端无关的读写。
+
 use tracing::{debug, error, warn};
 use xime_config::get_data_dirs;
+use xime_rime::{CandidateList, Composition, RimeEngine as Engine, RimeEngineStatus};
 
 use crate::get_config_dir;
 
 pub struct RimeEngine {
-    session: Option<Session>,
-    config_dir: String,
+    engine: Option<Engine>,
 }
 
 impl RimeEngine {
@@ -17,203 +27,170 @@ impl RimeEngine {
             std::fs::create_dir_all(&config_dir).expect("Failed to create config directory");
             debug!("Created config directory: {}", config_dir.display());
         }
-        let config_dir_str = config_dir.to_string_lossy().to_string();
 
         let (shared_data_dir, _) = get_data_dirs();
-        let mut traits = Traits::new();
-        traits.set_shared_data_dir(shared_data_dir.to_string_lossy().as_ref());
-        traits.set_user_data_dir(&config_dir_str);
-        traits.set_log_dir(&config_dir_str);
+        #[allow(unused_mut)]
+        let mut engine = match Engine::new(&shared_data_dir, &config_dir, "Xime") {
+            Ok(engine) => engine,
+            Err(e) => {
+                error!("Failed to initialize Rime: {}", e);
+                return Self { engine: None };
+            }
+        };
 
-        librime::setup(&mut traits);
-        if let Err(e) = librime::initialize(&mut traits) {
-            error!("Failed to initialize Rime: {}", e);
-            return Self {
-                session: None,
-                config_dir: config_dir_str,
-            };
+        // 与旧实现一致：librime 初始化之后做一次全量部署（initialize 只建
+        // 运行时，不部署词典）。
+        //
+        // libxime 不同：`initialize` 已经用独立实例把首次部署放到后台线程
+        // （避免阻塞宿主主线程），这里再同步 deploy 会和后台线程抢同一个
+        // 数据目录。启动期交给后台；托盘「重新部署」走的 `redeploy` 仍是
+        // 同步的（xime-rime 的 `start_maintenance(true)`）。
+        #[cfg(feature = "librime")]
+        {
+            if engine.deploy() {
+                debug!("Rime deployed");
+            } else {
+                warn!("Rime deploy failed");
+            }
         }
+        #[cfg(feature = "libxime")]
+        debug!("Rime (libxime) 首次部署由 initialize 在后台执行");
 
-        match librime::full_deploy_and_wait() {
-            librime::DeployResult::Success => debug!("Rime deployed"),
-            librime::DeployResult::Failure => warn!("Rime deploy failed"),
-        }
-
-        if librime::is_maintenance_mode() {
-            librime::join_maintenance_thread();
-        }
-
-        let session = librime::create_session().ok();
         Self {
-            session,
-            config_dir: config_dir_str,
+            engine: Some(engine),
         }
     }
 
-    pub fn session(&self) -> Option<&Session> {
-        self.session.as_ref()
+    /// 引擎是否可用（初始化失败时为 false，daemon 继续运行）。
+    pub fn is_ready(&self) -> bool {
+        self.engine.is_some()
     }
 
-    pub fn session_mut(&mut self) -> Option<&mut Session> {
-        self.session.as_mut()
+    pub fn process_key(&mut self, keycode: i32, modifiers: i32) -> bool {
+        self.engine
+            .as_mut()
+            .is_some_and(|engine| engine.process_key(keycode, modifiers))
     }
 
     pub fn toggle_ascii_mode(&mut self) -> bool {
-        if let Some(session) = self.session.as_ref() {
-            let current_ascii: bool = session.get_option("ascii_mode").unwrap_or(false);
-            let new_ascii = !current_ascii;
-            session.set_option("ascii_mode", new_ascii).ok();
-            debug!("Set ascii_mode to {}", new_ascii);
-            return new_ascii;
+        let next = !self.get_ascii_mode();
+        if let Some(engine) = self.engine.as_mut() {
+            engine.set_option("ascii_mode", next);
         }
-        false
+        debug!("Set ascii_mode to {}", next);
+        next
     }
 
+    /// 当前中英状态。
+    ///
+    /// 读的是会话里的 `ascii_mode` 选项而不是 `RimeStatus.is_ascii_mode`：
+    /// libxime 后端的 status 目前不携带该字段（恒 false），而选项读写两边都
+    /// 支持。librime 的值本来就来自同一处。
     pub fn get_ascii_mode(&self) -> bool {
-        if let Some(session) = self.session.as_ref() {
-            session.get_option("ascii_mode").unwrap_or(false)
-        } else {
-            false
-        }
+        self.engine
+            .as_ref()
+            .and_then(|engine| engine.get_option("ascii_mode"))
+            .unwrap_or(false)
     }
 
     /// 丢弃当前会话未上屏的组合内容（启停输入法时调用）。
     pub fn clear_composition(&mut self) {
-        if let Some(session) = self.session.as_ref() {
-            unsafe {
-                let api = librime::get_api();
-                if let Some(clear) = (*api).clear_composition {
-                    clear(session.session_id());
-                }
-            }
+        if let Some(engine) = self.engine.as_mut() {
+            engine.clear_composition();
         }
     }
 
     pub fn get_current_schema(&self) -> Option<String> {
-        if let Some(session) = self.session.as_ref() {
-            session.status().ok().map(|s| s.schema_id().to_string())
-        } else {
-            None
-        }
+        self.engine
+            .as_ref()
+            .and_then(|engine| engine.get_current_schema())
     }
 
     /// 可切换方案列表 (id, 显示名)（托盘菜单用）。
     ///
-    /// id 来自 levers 的 switcher 列表；显示名读 `<id>.schema.yaml` 的
-    /// `name:` 行（解析不到用 id）。levers 不碰会话，失败退化为空列表。
+    /// `xime-rime` 的 `get_schema_list` 在后端内部完成解析：librime 走
+    /// `RimeGetSchemaList`，libxime 扫用户目录的 `*.schema.yaml`，返回的
+    /// 都是 `(id, name)`，调用方不再需要 levers / SwitcherSettings。
     pub fn available_schemas(&self) -> Vec<(String, String)> {
-        let Ok(manager) = librime::SwitcherSettings::new() else {
-            return Vec::new();
-        };
-        let Ok(ids) = manager.get_available_schema_list() else {
-            return Vec::new();
-        };
-        let user_dir = get_config_dir();
-        let (shared_dir, _) = get_data_dirs();
-        ids.into_iter()
-            .map(|id| {
-                let name = [user_dir.as_path(), shared_dir.as_path()]
-                    .iter()
-                    .find_map(|dir| {
-                        std::fs::read_to_string(dir.join(format!("{id}.schema.yaml"))).ok()
-                    })
-                    .and_then(|text| {
-                        text.lines()
-                            .filter_map(|line| {
-                                let rest = line.trim().strip_prefix("name:")?;
-                                let v = rest.trim().trim_matches('"').trim_matches('\'');
-                                (!v.is_empty()).then_some(v.to_string())
-                            })
-                            .next()
-                    })
-                    .unwrap_or_else(|| id.clone());
-                (id, name)
-            })
-            .collect()
+        self.engine
+            .as_ref()
+            .map(Engine::get_schema_list)
+            .unwrap_or_default()
     }
 
     pub fn select_schema(&mut self, schema_id: &str) -> bool {
-        if let Some(session) = self.session.as_ref() {
-            match session.select_schema(schema_id) {
-                Ok(_) => {
-                    debug!("Selected schema: {}", schema_id);
-                    true
-                }
-                Err(e) => {
-                    error!("Failed to select schema {}: {}", schema_id, e);
-                    false
-                }
+        let Some(engine) = self.engine.as_mut() else {
+            return false;
+        };
+        match engine.select_schema(schema_id) {
+            true => {
+                debug!("Selected schema: {}", schema_id);
+                true
             }
-        } else {
-            false
+            false => {
+                error!("Failed to select schema {}", schema_id);
+                false
+            }
         }
     }
 
     /// 关闭会话 → 执行 levers 词典操作（导出/导入要求 userdb 独占）→ 重建会话。
     ///
-    /// 对齐 librime user_dict_manager 的 CAVEAT 与安卓/XimeYao 的
-    /// withUserDictClosed：**正在输入的 composition 会丢**（设置页词典操作
-    /// 与打字互斥的代价）。重建失败只记警告——后续按键无会话即无响应，
-    /// 重启 daemon 可恢复（导出失败不至此，见 wayland 层错误路径）。
-    pub fn with_user_dict_closed<T>(&mut self, op: impl FnOnce() -> T) -> T {
-        if let Some(session) = self.session.take() {
-            drop(session); // Drop → close（释放 userdb 的 LevelDB 锁）
-            debug!("Session closed for user dict operation");
-        }
-        let out = op();
-        self.session = librime::create_session().ok();
-        if self.session.is_some() {
-            debug!("Session recreated after user dict operation");
-        } else {
-            warn!("Failed to recreate session after user dict operation");
-        }
-        out
+    /// `xime-rime` 负责两套后端的一致语义：librime 关闭会话释放 LevelDB 锁，
+    /// libxime 销毁会话释放内存态；重建后都会恢复用户选中的方案。
+    /// **正在输入的 composition 会丢**（设置页词典操作与打字互斥的代价）。
+    pub fn with_user_dict_closed<T>(
+        &mut self,
+        op: impl FnOnce() -> Result<T, String>,
+    ) -> Result<T, String> {
+        let Some(engine) = self.engine.as_mut() else {
+            return Err("Rime 未初始化".to_string());
+        };
+        engine.with_user_dict_closed(op)
     }
 
     pub fn redeploy(&mut self) {
         let _ = self.redeploy_with_result();
     }
 
-    /// 重新部署并返回结果（托盘「重新部署」后发桌面通知用）。
-    pub fn redeploy_with_result(&mut self) -> librime::DeployResult {
+    /// 重新部署并返回是否成功（托盘「重新部署」后发桌面通知用）。
+    pub fn redeploy_with_result(&mut self) -> bool {
         debug!("Redeploying Rime...");
-        // 先丢弃旧会话再 finalize。不能拖到下面 create_session 之后：
-        // Rust 赋值语义是先求值右值再 drop 旧值，旧句柄的 destroy_session
-        // 会在 finalize 之后执行（librime API 上是未定义行为）；且 librime
-        // 的 SessionId 就是 Session 对象的堆地址，部署期大量分配释放后新
-        // 会话可能恰好复用旧地址——destroy_session(旧地址) 会抹掉新会话，
-        // 输入法此后静默失灵。
-        if let Some(session) = self.session.take() {
-            drop(session);
-        }
-        librime::finalize();
-
-        let (shared_data_dir, _) = get_data_dirs();
-        let mut traits = Traits::new();
-        traits.set_shared_data_dir(shared_data_dir.to_string_lossy().as_ref());
-        traits.set_user_data_dir(&self.config_dir);
-        traits.set_log_dir(&self.config_dir);
-
-        librime::setup(&mut traits);
-        let result = if let Err(e) = librime::initialize(&mut traits) {
-            error!("Failed to reinitialize Rime: {}", e);
-            librime::DeployResult::Failure
-        } else {
-            let result = librime::full_deploy_and_wait();
-            match result {
-                librime::DeployResult::Success => debug!("Rime redeployed successfully"),
-                librime::DeployResult::Failure => warn!("Rime deploy failed"),
-            }
-
-            if librime::is_maintenance_mode() {
-                librime::join_maintenance_thread();
-            }
-
-            self.session = librime::create_session().ok();
-            debug!("New Rime session created after deployment");
-            result
+        let Some(engine) = self.engine.as_mut() else {
+            return false;
         };
+        let result = engine.redeploy();
+        if result {
+            debug!("Rime redeployed successfully");
+        } else {
+            warn!("Rime deploy failed");
+        }
         result
+    }
+
+    // ---- 以下为按键路径用的会话视图 ----
+
+    pub fn get_status(&self) -> Option<RimeEngineStatus> {
+        self.engine.as_ref().and_then(Engine::get_status)
+    }
+
+    pub fn get_input(&self) -> Option<String> {
+        self.engine.as_ref().and_then(Engine::get_input)
+    }
+
+    pub fn get_commit(&self) -> Option<String> {
+        self.engine.as_ref().and_then(Engine::get_commit)
+    }
+
+    pub fn get_composition(&self) -> Option<Composition> {
+        self.engine.as_ref().and_then(Engine::get_composition)
+    }
+
+    pub fn get_candidates(&self) -> CandidateList {
+        self.engine
+            .as_ref()
+            .map(Engine::get_candidates)
+            .unwrap_or_default()
     }
 }
 
@@ -223,23 +200,15 @@ impl Default for RimeEngine {
     }
 }
 
-impl Drop for RimeEngine {
-    fn drop(&mut self) {
-        librime::finalize();
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::Mutex;
 
-    // librime 是进程级全局库，setup/finalize 非线程安全，测试必须串行执行。
-    static LIBRIME_TEST_LOCK: Mutex<()> = Mutex::new(());
+    // rime 是进程级全局库，setup/finalize 非线程安全，测试必须串行执行。
+    static RIME_TEST_LOCK: Mutex<()> = Mutex::new(());
 
-    #[test]
-    fn test_deploy_contains_only_wubi_schemas() {
-        let _guard = LIBRIME_TEST_LOCK.lock().unwrap();
+    fn init_test_paths() {
         // 注入与 daemon 一致的 rime paths（统一 single dir，仅 rime-wubi）
         let home = std::env::var("HOME").unwrap_or_else(|_| "/".to_string());
         let rime_dir = std::path::PathBuf::from(&home).join(".config/xime/rime");
@@ -252,9 +221,15 @@ mod tests {
             shared_data_dir: rime_dir.clone(),
             user_data_dir: rime_dir,
         });
+    }
+
+    #[test]
+    fn test_deploy_contains_only_wubi_schemas() {
+        let _guard = RIME_TEST_LOCK.lock().unwrap();
+        init_test_paths();
 
         let engine = RimeEngine::new();
-        assert!(engine.session().is_some(), "Rime session should initialize");
+        assert!(engine.is_ready(), "Rime engine should initialize");
         let build_dir = get_config_dir().join("build");
         let schemas: Vec<_> = std::fs::read_dir(&build_dir)
             .map(|rd| {
@@ -278,25 +253,32 @@ mod tests {
         );
     }
 
+    /// 托盘「重新部署」：两种后端都必须真正重建会话并保持可用。
+    #[test]
+    fn test_redeploy_rebuilds_session() {
+        let _guard = RIME_TEST_LOCK.lock().unwrap();
+        init_test_paths();
+
+        let mut engine = RimeEngine::new();
+        assert!(engine.is_ready(), "Rime engine should initialize");
+        assert!(engine.redeploy_with_result(), "redeploy should succeed");
+        assert!(engine.is_ready(), "engine should be ready after redeploy");
+    }
+
     /// Enter 在「有组合输入 / 无组合输入」下的按下/释放处理结果。
     #[test]
     fn test_enter_key_handling() {
-        let _guard = LIBRIME_TEST_LOCK.lock().unwrap();
-        let home = std::env::var("HOME").unwrap_or_else(|_| "/".to_string());
-        let rime_dir = std::path::PathBuf::from(&home).join(".config/xime/rime");
-        let _ = xime_config::set_rime_paths(xime_config::RimePaths {
-            shared_data_dir: rime_dir.clone(),
-            user_data_dir: rime_dir,
-        });
+        let _guard = RIME_TEST_LOCK.lock().unwrap();
+        init_test_paths();
 
-        let engine = RimeEngine::new();
-        let session = engine.session().expect("session");
+        let mut engine = RimeEngine::new();
+        assert!(engine.is_ready(), "Rime engine should initialize");
         let enter: i32 = 0xFF0D;
         let release: i32 = 0x8000_0000u32 as i32;
 
         // 1) 无组合输入：直接按回车
-        let result = session.process_key(enter, 0);
-        let commit = session.commit().map(|c| c.text().to_string());
+        let result = engine.process_key(enter, 0);
+        let commit = engine.get_commit();
         println!(
             "[empty] Enter-press: result={}, commit={:?}",
             result, commit
@@ -306,25 +288,25 @@ mod tests {
 
         // 2) 输入拼音/编码后按回车（模拟终端里打了字再回车）
         for ch in "ls".chars() {
-            session.process_key(ch as i32, 0);
+            engine.process_key(ch as i32, 0);
         }
-        let result = session.process_key(enter, 0);
-        let commit = session.commit().map(|c| c.text().to_string());
+        let result = engine.process_key(enter, 0);
+        let commit = engine.get_commit();
         println!(
             "[composing] Enter-press: result={}, commit={:?}",
             result, commit
         );
 
         // 3) 同一 Enter 的释放事件
-        let result = session.process_key(enter, release);
-        let commit = session.commit().map(|c| c.text().to_string());
+        let result = engine.process_key(enter, release);
+        let commit = engine.get_commit();
         println!(
             "[composing] Enter-release: result={}, commit={:?}",
             result, commit
         );
 
         // 4) 组合已提交后再次回车
-        let result = session.process_key(enter, 0);
+        let result = engine.process_key(enter, 0);
         println!("[after-commit] Enter-press: result={}", result);
     }
 }

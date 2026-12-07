@@ -2,7 +2,7 @@
 //!
 //! 读侧在 [`crate::watcher`]（Wayland data-control 监听）；写侧这里用 arboard：
 //! 它在 Linux 上同样走 `wl-clipboard-rs` 的 data-control 后端，且与
-//! libximecore 的设置程序、ximed 桌面端保持同一套实现，行为可预期。
+//! libimedesktop 的设置程序、ximed 桌面端保持同一套实现，行为可预期。
 //!
 //! **为什么不在 watcher 的同一连接上 `set_selection`**：data-control 的
 //! 数据源在被粘贴时必须持续响应 `send` 事件，而 watcher 线程阻塞在
