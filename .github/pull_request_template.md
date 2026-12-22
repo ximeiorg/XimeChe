@@ -1,51 +1,37 @@
-## 这个 PR 做了什么
+## 概述
 
-<!-- 一两句话说明背景和结果；修复 issue 请写 Fixes #123 -->
+简要描述此 PR 的目的和改动内容。
 
+## 关联 Issue
+
+Closes #（填写关联 issue 号）
+
+## 改动类型
+
+- [ ] 新功能
+- [ ] 功能优化
+- [ ] Bug 修复
+- [ ] 重构
+- [ ] CI / 构建
+- [ ] 文档
 
 ## 改动范围
 
-<!-- 勾选涉及的部分，方便 reviewers 决定看什么、跑什么 -->
-
 - [ ] daemon / 按键处理（Wayland 协议、焦点、Rime 交互）
 - [ ] 候选窗 / preedit / 自绘 UI
-- [ ] Rime 方案数据：升级时同步了 `scripts/rime-wubi.sh` 的版本与 sha256
 - [ ] 托盘 / 设置程序
-- [ ] 打包 / CI
+- [ ] 剪贴板 / 语音 / 同步
+- [ ] 打包 / CI / 依赖
 - [ ] 文档
 
-## 验证
-
-<!-- 请写清楚"真跑过"还是"只编译过"，CI 跑不到的（KWin 交互、输入法行为）必须手动验证 -->
+## 自测清单
 
 - [ ] `cargo fmt --all -- --check`
 - [ ] `cargo clippy --all-targets --all-features -- -D warnings`
-- [ ] `cargo test`
-- [ ] 真机验证：KDE Plasma / KWin 版本 ______ ，验证的输入框 ______
+- [ ] `cargo clippy --no-default-features --features libxime --all-targets -p xime-daemon -p xime-setup -- -D warnings`
+- [ ] `cargo test --workspace`
+- [ ] 已在真机上验证（重装并重启 daemon / KWin；环境：KDE Plasma / KWin 版本 ______、缩放 ______、输入框 ______）
 
-手动验证步骤：
+## 备注
 
-1.
-2.
-
-预期结果：
-
-
-## 影响面 / 风险
-
-- 是否改动了**按键消费**、**输入焦点**、**安装布局**或**配置格式**？（这四类最容易出回归，请说明影响和回滚方式）
-- 回滚方式：
-
-## 截图 / 日志
-
-<!-- UI 改动请贴前后对比；bug 修复请贴修复前后的日志片段（daemon 日志在 ~/.config/xime/xime.log） -->
-
-
----
-
-<!--
-提交前自查（对应 AGENTS.md 的工作规则）：
-- 一个 PR 只做一件事，没有顺手重构无关代码
-- 新增行为有单元测试，或说明了为什么没法测
-- 没有留下调试用的临时改动（log_level: debug、临时打印、注释掉的代码）
--->
+补充说明（如有：依赖/锁文件变更、影响面与回滚方式、手动验证步骤、改动前后截图或日志）。
