@@ -54,9 +54,15 @@ download() { # <url> <dest>
     rm -f "$tmp"
     if command -v curl >/dev/null 2>&1; then
         # 交互式给进度条，CI 日志里只留错误（否则一整行 # 噪声）。
-        local progress="--progress-bar"
-        [ -t 2 ] || progress="--silent --show-error"
-        curl -fL --retry 3 --connect-timeout 15 "$progress" -o "$tmp" "$url" ||
+        # 注意必须拆成独立参数：`"--silent --show-error"` 作为单个 argv
+        # 会被 curl 当成一个未知长选项。
+        local curl_args=(-fL --retry 3 --connect-timeout 15)
+        if [ -t 2 ]; then
+            curl_args+=(--progress-bar)
+        else
+            curl_args+=(--silent --show-error)
+        fi
+        curl "${curl_args[@]}" -o "$tmp" "$url" ||
             { rm -f "$tmp"; die "下载失败：$url"; }
     elif command -v wget >/dev/null 2>&1; then
         wget -O "$tmp" "$url" || { rm -f "$tmp"; die "下载失败：$url"; }
