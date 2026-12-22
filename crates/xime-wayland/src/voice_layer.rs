@@ -23,6 +23,8 @@ use wayland_client::protocol::wl_shm::WlShm;
 use wayland_client::protocol::wl_shm_pool::WlShmPool;
 use wayland_client::protocol::wl_surface::WlSurface;
 use wayland_client::{Dispatch, QueueHandle};
+use wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1::WpFractionalScaleV1;
+use wayland_protocols::wp::viewporter::client::wp_viewport::WpViewport;
 use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::{
     Layer, ZwlrLayerShellV1,
 };
@@ -34,11 +36,17 @@ use tracing::debug;
 use xime_ui::voice::{self, VoiceView};
 use xime_ui::{IcedSurface, PanelTheme};
 
+use crate::scale::{integer_buffer_scale, scaled_dimension, ScaleContext, SurfaceScale};
+
 /// 面板的 layer shell 资源（surface 只建一次，每帧只换 buffer）。
 pub struct VoicePanel {
     layer_shell: Option<ZwlrLayerShellV1>,
     layer: Option<ZwlrLayerSurfaceV1>,
     surface: Option<WlSurface>,
+    scale: SurfaceScale,
+    viewport: Option<WpViewport>,
+    fractional: Option<WpFractionalScaleV1>,
+    scale_ctx: ScaleContext,
     buffer: Option<WlBuffer>,
     pool: Option<WlShmPool>,
     renderer: Option<IcedSurface>,
@@ -58,11 +66,16 @@ where
 }
 
 impl VoicePanel {
-    pub fn new(layer_shell: Option<ZwlrLayerShellV1>) -> Self {
+    pub fn new(layer_shell: Option<ZwlrLayerShellV1>, scale_ctx: ScaleContext) -> Self {
+        let scale = scale_ctx.new_surface_scale();
         Self {
             layer_shell,
             layer: None,
             surface: None,
+            scale,
+            viewport: None,
+            fractional: None,
+            scale_ctx,
             buffer: None,
             pool: None,
             renderer: None,
@@ -88,7 +101,9 @@ impl VoicePanel {
         theme: &PanelTheme,
     ) -> Result<(), String>
     where
-        D: Dispatch<WlSurface, D>
+        D: Dispatch<WlSurface, SurfaceScale>
+            + Dispatch<WpViewport, SurfaceScale>
+            + Dispatch<WpFractionalScaleV1, SurfaceScale>
             + Dispatch<WlBuffer, D>
             + Dispatch<WlShmPool, D>
             + Dispatch<ZwlrLayerShellV1, D>
@@ -127,15 +142,18 @@ impl VoicePanel {
             pool.destroy();
         }
 
-        let stride = width * 4;
-        let size = stride * height;
+        let scale = self.scale.factor();
+        let physical_width = scaled_dimension(width, scale);
+        let physical_height = scaled_dimension(height, scale);
+        let stride = physical_width * 4;
+        let size = stride * physical_height;
         let fd = create_anonymous_file(size)?;
         let pool = shm.create_pool(fd.as_fd(), size as i32, qh, data.clone());
         self.pool = Some(pool.clone());
 
         let mut renderer = self.renderer.take().unwrap_or_default();
         {
-            let buf_size = (width * height * 4) as usize;
+            let buf_size = (physical_width * physical_height * 4) as usize;
             let size_nonzero = std::num::NonZero::new(buf_size).expect("size is non-zero");
             let ptr = unsafe {
                 nix::sys::mman::mmap(
@@ -150,7 +168,7 @@ impl VoicePanel {
             };
             let pixels: &mut [u8] =
                 unsafe { slice::from_raw_parts_mut(ptr.as_ptr() as *mut u8, buf_size) };
-            renderer.draw_voice_overlay(pixels, view, theme);
+            renderer.draw_voice_overlay_scaled(pixels, view, theme, scale);
             unsafe {
                 nix::sys::mman::munmap(ptr, buf_size)
                     .map_err(|e| format!("munmap voice panel: {e}"))?;
@@ -160,8 +178,8 @@ impl VoicePanel {
 
         let buffer = pool.create_buffer(
             0,
-            width as i32,
-            height as i32,
+            physical_width as i32,
+            physical_height as i32,
             stride as i32,
             wayland_client::protocol::wl_shm::Format::Argb8888,
             qh,
@@ -169,8 +187,15 @@ impl VoicePanel {
         );
         self.buffer = Some(buffer.clone());
 
+        if let Some(viewport) = &self.viewport {
+            surface.set_buffer_scale(1);
+            viewport.set_destination(width as i32, height as i32);
+        } else {
+            surface.set_buffer_scale(integer_buffer_scale(scale));
+        }
+
         surface.attach(Some(&buffer), 0, 0);
-        surface.damage_buffer(0, 0, width as i32, height as i32);
+        surface.damage_buffer(0, 0, physical_width as i32, physical_height as i32);
         surface.commit();
         Ok(())
     }
@@ -184,7 +209,9 @@ impl VoicePanel {
         slot: &Arc<Mutex<Option<WlSurface>>>,
     ) -> Result<(), String>
     where
-        D: Dispatch<WlSurface, D>
+        D: Dispatch<WlSurface, SurfaceScale>
+            + Dispatch<WpViewport, SurfaceScale>
+            + Dispatch<WpFractionalScaleV1, SurfaceScale>
             + Dispatch<ZwlrLayerShellV1, D>
             + Dispatch<ZwlrLayerSurfaceV1, D>
             + Clone
@@ -199,7 +226,9 @@ impl VoicePanel {
         let width = voice::VOICE_WIDTH;
         let height = voice::VOICE_HEIGHT;
 
-        let surface = compositor.create_surface(qh, data.clone());
+        let scale = self.scale_ctx.new_surface_scale();
+        let surface = compositor.create_surface(qh, scale.clone());
+        let (viewport, fractional) = self.scale_ctx.attach(&surface, qh, &scale);
         let layer = layer_shell.get_layer_surface(
             &surface,
             None, // 交给合成器选屏（单屏即当前屏）
@@ -232,6 +261,9 @@ impl VoicePanel {
         debug!("Voice panel: layer surface created ({}x{})", width, height);
         self.surface = Some(surface);
         self.layer = Some(layer);
+        self.scale = scale;
+        self.viewport = viewport;
+        self.fractional = fractional;
         Ok(())
     }
 
@@ -250,6 +282,12 @@ impl VoicePanel {
         }
         if let Some(pool) = self.pool.take() {
             pool.destroy();
+        }
+        if let Some(fractional) = self.fractional.take() {
+            fractional.destroy();
+        }
+        if let Some(viewport) = self.viewport.take() {
+            viewport.destroy();
         }
         if let Some(layer) = self.layer.take() {
             layer.destroy();

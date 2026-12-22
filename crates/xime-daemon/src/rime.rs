@@ -208,6 +208,79 @@ mod tests {
     // rime 是进程级全局库，setup/finalize 非线程安全，测试必须串行执行。
     static RIME_TEST_LOCK: Mutex<()> = Mutex::new(());
 
+    /// 最小可部署方案：CI 的干净 HOME 没有安装 rime-wubi 数据，
+    /// 直接对空目录 `redeploy` 会失败。这里只补一个最小方案夹具，
+    /// 已装有真实方案（本地开发机）时不写任何文件。
+    fn ensure_test_schema(rime_dir: &std::path::Path) {
+        std::fs::create_dir_all(rime_dir).expect("create test rime dir");
+        let has_schema = std::fs::read_dir(rime_dir)
+            .map(|rd| {
+                rd.filter_map(Result::ok)
+                    .any(|e| e.file_name().to_string_lossy().ends_with(".schema.yaml"))
+            })
+            .unwrap_or(false);
+        let default_yaml = rime_dir.join("default.yaml");
+        if !default_yaml.exists() {
+            std::fs::write(
+                &default_yaml,
+                "config_version: \"0.36\"\nschema_list:\n  - schema: test\nmenu:\n  page_size: 5\n",
+            )
+            .expect("write test default.yaml");
+        }
+        if !has_schema {
+            std::fs::write(
+                rime_dir.join("test.schema.yaml"),
+                r#"
+schema:
+  schema_id: test
+  name: test
+  version: "1.0"
+switches:
+  - name: ascii_mode
+    reset: 0
+    states: [ 中文, 英文 ]
+engine:
+  processors:
+    - ascii_composer
+    - key_binder
+    - speller
+    - punctuator
+    - selector
+    - navigator
+    - express_editor
+  segmentors:
+    - ascii_segmentor
+    - abc_segmentor
+    - punct_segmentor
+    - fallback_segmentor
+  translators:
+    - punct_translator
+    - table_translator
+  filters:
+    - uniquifier
+speller:
+  alphabet: "abcdefghijklmnopqrstuvwxyz"
+  delimiter: " '"
+  max_code_length: 4
+translator:
+  dictionary: test
+punctuator:
+  import_preset: default
+key_binder:
+  import_preset: default
+recognizer:
+  import_preset: default
+"#,
+            )
+            .expect("write test schema");
+            std::fs::write(
+                rime_dir.join("test.dict.yaml"),
+                "---\nname: test\nversion: \"1.0\"\nsort: by_weight\n...\na\t工\n",
+            )
+            .expect("write test dictionary");
+        }
+    }
+
     fn init_test_paths() {
         // 注入与 daemon 一致的 rime paths（统一 single dir，仅 rime-wubi）
         let home = std::env::var("HOME").unwrap_or_else(|_| "/".to_string());
@@ -217,6 +290,7 @@ mod tests {
             "should not use system librime-data dir: {}",
             rime_dir.display()
         );
+        ensure_test_schema(&rime_dir);
         let _ = xime_config::set_rime_paths(xime_config::RimePaths {
             shared_data_dir: rime_dir.clone(),
             user_data_dir: rime_dir,

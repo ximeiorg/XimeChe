@@ -1,6 +1,7 @@
 pub mod im_v1;
 pub mod im_v2;
 
+pub mod scale;
 pub mod voice_layer;
 
 pub use im_v2::{
@@ -161,6 +162,11 @@ pub trait ImBackend {
     fn take_reset_pending(&self) -> bool {
         false
     }
+    /// 合成器通告的表面缩放变化过（分数/整数 DPI 切换）。取走即清，
+    /// daemon 据此重绘当前可见的候选窗/语音悬浮层。
+    fn take_scale_changed(&self) -> bool {
+        false
+    }
 }
 
 impl ImBackend for im_v1::WaylandConnectionV1 {
@@ -194,6 +200,10 @@ impl ImBackend for im_v1::WaylandConnectionV1 {
 
     fn take_reset_pending(&self) -> bool {
         self.take_reset_pending()
+    }
+
+    fn take_scale_changed(&self) -> bool {
+        self.take_scale_changed()
     }
 
     fn forward_key(&self, serial: u32, time: u32, key: u32, state: u32) {
@@ -329,6 +339,10 @@ impl ImBackend for im_v2::WaylandConnectionV2 {
 
     fn repeat_info(&self) -> (i32, i32) {
         self.repeat_info()
+    }
+
+    fn take_scale_changed(&self) -> bool {
+        self.take_scale_changed()
     }
 
     fn forward_key(&self, serial: u32, time: u32, key: u32, state: u32) {

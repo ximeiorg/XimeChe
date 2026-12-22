@@ -42,7 +42,7 @@ impl IcedSurface {
         Self { renderer, tree }
     }
 
-    /// 渲染任意 Element 到 BGRA buffer（通用入口）。
+    /// 渲染任意 Element 到 BGRA buffer（通用入口，逻辑 1x）。
     pub fn render<M: 'static>(
         &mut self,
         element: &mut Element<'_, M, Theme, Renderer>,
@@ -50,7 +50,21 @@ impl IcedSurface {
         width: u32,
         height: u32,
     ) {
-        let mut pixmap = Pixmap::new(width, height).expect("pixmap");
+        self.render_scaled(element, pixels, width, height, 1.0);
+    }
+
+    /// 按逻辑尺寸 `width × height` 布局、以 `scale` 物理像素密度渲染。
+    pub fn render_scaled<M: 'static>(
+        &mut self,
+        element: &mut Element<'_, M, Theme, Renderer>,
+        pixels: &mut [u8],
+        width: u32,
+        height: u32,
+        scale: f32,
+    ) {
+        let physical_width = scaled_dimension(width, scale);
+        let physical_height = scaled_dimension(height, scale);
+        let mut pixmap = Pixmap::new(physical_width, physical_height).expect("pixmap");
 
         // 清空渲染层（iced_tiny_skia 的 layers 不会自动清空，
         // 正常 iced 应用由 window 调用 reset；这里必须手动 reset，
@@ -65,14 +79,14 @@ impl IcedSurface {
         // diff：让 tree 状态与 widget 结构匹配（container 等需要 state）
         self.tree.diff(element.as_widget());
 
-        // layout
+        // layout（始终按逻辑像素布局，由 iced viewport 负责放大到物理像素）
         let widget = element.as_widget_mut();
         let limits = layout::Limits::new(Size::ZERO, Size::new(width as f32, height as f32));
         let node = widget.layout(&mut self.tree, &self.renderer, &limits);
 
         // draw
         let layout = layout::Layout::new(&node);
-        let viewport = Rectangle {
+        let logical_viewport = Rectangle {
             x: 0.0,
             y: 0.0,
             width: width as f32,
@@ -89,19 +103,17 @@ impl IcedSurface {
             &style,
             layout,
             cursor,
-            &viewport,
+            &logical_viewport,
         );
 
-        // 渲染到 pixmap
-        let viewport =
-            Viewport::with_physical_size(iced_tiny_skia::core::Size::new(width, height), 1.0);
-        let mut clip_mask = Mask::new(width, height).expect("mask");
-        let damage = vec![Rectangle {
-            x: 0.0,
-            y: 0.0,
-            width: width as f32,
-            height: height as f32,
-        }];
+        // 渲染到物理尺寸 pixmap（viewport 携带缩放因子，文字/图形按物理
+        // 分辨率栅格化，合成器无需再放大整张 buffer）
+        let viewport = Viewport::with_physical_size(
+            iced_tiny_skia::core::Size::new(physical_width, physical_height),
+            scale,
+        );
+        let mut clip_mask = Mask::new(physical_width, physical_height).expect("mask");
+        let damage = vec![logical_viewport];
         let bg = Color::TRANSPARENT;
         let mut pixmap_mut = pixmap.as_mut();
         self.renderer
@@ -172,13 +184,49 @@ impl IcedSurface {
         list: &PanelList,
         grid: &PanelGrid,
     ) {
-        // 1. 自绘圆角背景 + 边框（SDF 精确，绕开 tiny-skia 曲线光栅化偏差）
-        paint_rounded_panel(
+        self.draw_panel_scaled(
             pixels,
             width,
             height,
-            theme.corner_radius,
-            2.0,
+            candidates,
+            highlighted_index,
+            theme,
+            page,
+            list,
+            grid,
+            1.0,
+        );
+    }
+
+    /// 与 [`Self::draw_panel`] 相同，但按 `scale` 输出物理尺寸 buffer。
+    ///
+    /// `width`/`height` 与命中几何仍是逻辑像素；`pixels` 长度需为
+    /// `scaled_dimension(width, scale) * scaled_dimension(height, scale) * 4`。
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_panel_scaled(
+        &mut self,
+        pixels: &mut [u8],
+        width: u32,
+        height: u32,
+        candidates: &[CandidateItem],
+        highlighted_index: usize,
+        theme: &PanelTheme,
+        page: Option<PanelPage>,
+        list: &PanelList,
+        grid: &PanelGrid,
+        scale: f32,
+    ) {
+        let physical_width = scaled_dimension(width, scale);
+        let physical_height = scaled_dimension(height, scale);
+        let pixels = &mut pixels[..(physical_width * physical_height * 4) as usize];
+
+        // 1. 自绘圆角背景 + 边框（SDF 精确，绕开 tiny-skia 曲线光栅化偏差）
+        paint_rounded_panel(
+            pixels,
+            physical_width,
+            physical_height,
+            theme.corner_radius * scale,
+            2.0 * scale,
             theme.border,
             theme.bg,
         );
@@ -186,14 +234,21 @@ impl IcedSurface {
         // 1.5 面板区底色（对齐 XimeYao：候选栏之下空 PANEL_GAP，面板块用
         // 独立于候选栏主题的浅灰底，底部两角随面板圆角收口）。
         if page.is_some() {
-            let panel_top = theme.bar_height() + PANEL_GAP;
-            paint_panel_surface(pixels, width, height, panel_top, theme);
+            let panel_top = scaled_dimension(theme.bar_height() + PANEL_GAP, scale);
+            paint_panel_surface(
+                pixels,
+                physical_width,
+                physical_height,
+                panel_top,
+                theme.corner_radius * scale,
+                theme,
+            );
         }
 
         // 2. iced 渲染内容（透明背景）到临时 buffer
-        let mut content = vec![0u8; (width * height * 4) as usize];
+        let mut content = vec![0u8; (physical_width * physical_height * 4) as usize];
         let mut view = build_panel_view(candidates, highlighted_index, theme, page, list, grid);
-        self.render(&mut view, &mut content, width, height);
+        self.render_scaled(&mut view, &mut content, width, height, scale);
 
         // 3. 内容合成到背景
         blend_over(pixels, &content);
@@ -216,21 +271,40 @@ impl IcedSurface {
         root: &str,
         theme: &PanelTheme,
     ) {
+        self.draw_root_scaled(pixels, width, height, key, root, theme, 1.0);
+    }
+
+    /// 与 [`Self::draw_root`] 相同，但按 `scale` 输出物理尺寸 buffer。
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_root_scaled(
+        &mut self,
+        pixels: &mut [u8],
+        width: u32,
+        height: u32,
+        key: char,
+        root: &str,
+        theme: &PanelTheme,
+        scale: f32,
+    ) {
+        let physical_width = scaled_dimension(width, scale);
+        let physical_height = scaled_dimension(height, scale);
+        let pixels = &mut pixels[..(physical_width * physical_height * 4) as usize];
+
         // 1. 自绘圆角背景 + 边框（SDF 精确）
         paint_rounded_panel(
             pixels,
-            width,
-            height,
-            theme.corner_radius,
-            2.0,
+            physical_width,
+            physical_height,
+            theme.corner_radius * scale,
+            2.0 * scale,
             theme.border,
             theme.bg,
         );
 
         // 2. iced 渲染内容（透明背景）到临时 buffer
-        let mut content = vec![0u8; (width * height * 4) as usize];
+        let mut content = vec![0u8; (physical_width * physical_height * 4) as usize];
         let mut view = root_view(key, root, theme);
-        self.render(&mut view, &mut content, width, height);
+        self.render_scaled(&mut view, &mut content, width, height, scale);
 
         // 3. 内容合成到背景
         blend_over(pixels, &content);
@@ -241,29 +315,43 @@ impl IcedSurface {
     /// 三层合成：半透明圆角背景（fill alpha 进预乘通道）→ 频谱条（预乘
     /// 实心矩形逐像素 over）→ iced 文本内容（premultiplied-over）。
     pub fn draw_voice_overlay(&mut self, pixels: &mut [u8], view: &VoiceView, theme: &PanelTheme) {
+        self.draw_voice_overlay_scaled(pixels, view, theme, 1.0);
+    }
+
+    /// 与 [`Self::draw_voice_overlay`] 相同，但按 `scale` 输出物理尺寸 buffer。
+    pub fn draw_voice_overlay_scaled(
+        &mut self,
+        pixels: &mut [u8],
+        view: &VoiceView,
+        theme: &PanelTheme,
+        scale: f32,
+    ) {
         let width = voice::VOICE_WIDTH;
         let height = voice::VOICE_HEIGHT;
+        let physical_width = scaled_dimension(width, scale);
+        let physical_height = scaled_dimension(height, scale);
+        let pixels = &mut pixels[..(physical_width * physical_height * 4) as usize];
 
         // 1. 半透明圆角背景 + 边框（整体 alpha：theme.bg 自身 0.96~0.98 × VOICE_BG_ALPHA）
         paint_rounded_panel_alpha(
             pixels,
-            width,
-            height,
-            voice::VOICE_CORNER_RADIUS,
-            2.0,
+            physical_width,
+            physical_height,
+            voice::VOICE_CORNER_RADIUS * scale,
+            2.0 * scale,
             theme.border,
             theme.bg,
             voice::VOICE_BG_ALPHA,
         );
 
         // 2. 录音呼吸点（状态行左侧）+ 频谱条（镜像细条，主题高亮色）
-        paint_voice_pulse(pixels, view, theme);
-        paint_voice_bars(pixels, view, theme);
+        paint_voice_pulse(pixels, physical_width, physical_height, view, theme, scale);
+        paint_voice_bars(pixels, physical_width, physical_height, view, theme, scale);
 
         // 3. iced 渲染文本内容（透明背景）到临时 buffer，再合成
-        let mut content = vec![0u8; (width * height * 4) as usize];
+        let mut content = vec![0u8; (physical_width * physical_height * 4) as usize];
         let mut element = voice_view(view, theme);
-        self.render(&mut element, &mut content, width, height);
+        self.render_scaled(&mut element, &mut content, width, height, scale);
         blend_over(pixels, &content);
     }
 }
@@ -272,6 +360,11 @@ impl Default for IcedSurface {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// 逻辑像素尺寸 → 物理 buffer 像素尺寸（向上取整，避免边缘少 1px）。
+pub fn scaled_dimension(logical: u32, scale: f32) -> u32 {
+    ((logical as f32) * scale).ceil().max(1.0) as u32
 }
 
 /// 圆角矩形有符号距离场（负 = 内部）。
@@ -303,9 +396,15 @@ fn panel_surface_color(theme: &PanelTheme) -> Color {
 
 /// 在 buffer 下部画面板区底色块（对齐 XimeYao：独立圆角卡片，四角
 /// 圆角 = corner_radius，与候选栏之间由 PANEL_GAP 露出底色缝隙）。
-fn paint_panel_surface(pixels: &mut [u8], width: u32, height: u32, top: u32, theme: &PanelTheme) {
+fn paint_panel_surface(
+    pixels: &mut [u8],
+    width: u32,
+    height: u32,
+    top: u32,
+    radius: f32,
+    theme: &PanelTheme,
+) {
     let (fw, fh) = (width as f32, (height - top) as f32);
-    let radius = theme.corner_radius;
     let (cr, cg, cb) = {
         let c = panel_surface_color(theme);
         (c.r * 255.0, c.g * 255.0, c.b * 255.0)
@@ -415,7 +514,14 @@ fn paint_rounded_panel_alpha(
 }
 
 /// 频谱条：镜像条形逐根画到背景上（预乘实心矩形 over，dst 已是预乘语义）。
-fn paint_voice_bars(pixels: &mut [u8], view: &VoiceView, theme: &PanelTheme) {
+fn paint_voice_bars(
+    pixels: &mut [u8],
+    width: u32,
+    height: u32,
+    view: &VoiceView,
+    theme: &PanelTheme,
+    scale: f32,
+) {
     let color = voice::bar_color(theme);
     // 装载/识别阶段没有有效电平：画一排静止底线，避免面板「在跳」的错觉。
     let levels = if view.bars_active() {
@@ -428,22 +534,30 @@ fn paint_voice_bars(pixels: &mut [u8], view: &VoiceView, theme: &PanelTheme) {
         let h = voice::voice_bar_height(level);
         let y = voice::voice_bar_top(h);
         // 胶囊形（圆角 = 半宽）：细条带圆头才像波形，直角方块像柱状图。
+        let w_phys = w * scale;
         blend_rounded_rect(
             pixels,
-            voice::VOICE_WIDTH,
-            voice::VOICE_HEIGHT,
-            x,
-            y,
-            w,
-            h,
-            w / 2.0,
+            width,
+            height,
+            x * scale,
+            y * scale,
+            w_phys,
+            h * scale,
+            w_phys / 2.0,
             color,
         );
     }
 }
 
 /// 录音呼吸点（状态行左侧的主题色圆点，随 `elapsed` 脉动）。
-fn paint_voice_pulse(pixels: &mut [u8], view: &VoiceView, theme: &PanelTheme) {
+fn paint_voice_pulse(
+    pixels: &mut [u8],
+    width: u32,
+    height: u32,
+    view: &VoiceView,
+    theme: &PanelTheme,
+    scale: f32,
+) {
     if view.phase != voice::VoicePhase::Listening {
         return;
     }
@@ -452,11 +566,11 @@ fn paint_voice_pulse(pixels: &mut [u8], view: &VoiceView, theme: &PanelTheme) {
     let alpha = voice::pulse_alpha(view.elapsed) * voice::PULSE_RADIUS;
     blend_circle(
         pixels,
-        voice::VOICE_WIDTH,
-        voice::VOICE_HEIGHT,
-        cx,
-        cy,
-        voice::PULSE_RADIUS,
+        width,
+        height,
+        cx * scale,
+        cy * scale,
+        voice::PULSE_RADIUS * scale,
         Color {
             a: alpha.clamp(0.0, 1.0),
             ..theme.primary
@@ -1493,6 +1607,73 @@ mod tests {
         surface.draw_candidates(&mut pixels, w, h, &candidates, 0, &theme);
         let at = |x: u32, y: u32| pixels[((y * w + x) * 4 + 3) as usize];
         assert!(at(w / 2, 1) != 0, "dark theme should paint background");
+    }
+
+    /// 分数缩放（150%）渲染：物理 buffer 尺寸放大、四角仍透明、边缘有背景，
+    /// 用于覆盖 KDE Wayland 分数 DPI 下候选栏发虚的修复路径。
+    #[test]
+    fn test_panel_renders_at_fractional_scale() {
+        let candidates = sample_candidates();
+        let theme = test_theme();
+        let mut surface = IcedSurface::new();
+        let w = surface.measure_candidates(&candidates, &theme);
+        let h = theme.bar_height();
+        let scale = 1.5f32;
+        let pw = scaled_dimension(w, scale);
+        let ph = scaled_dimension(h, scale);
+        assert_eq!(pw, (w as f32 * scale).ceil() as u32);
+        let mut pixels = vec![0u8; (pw * ph * 4) as usize];
+        surface.draw_panel_scaled(
+            &mut pixels,
+            w,
+            h,
+            &candidates,
+            0,
+            &theme,
+            None,
+            &PanelList::default(),
+            &PanelGrid::default(),
+            scale,
+        );
+        let at = |x: u32, y: u32| pixels[((y * pw + x) * 4 + 3) as usize];
+        assert_eq!(at(0, 0), 0, "scaled top-left corner should be transparent");
+        assert_eq!(
+            at(pw - 1, ph - 1),
+            0,
+            "scaled bottom-right corner transparent"
+        );
+        assert!(
+            at(pw / 2, 2) != 0,
+            "scaled top edge middle should be painted"
+        );
+        assert!(at(pw / 2, ph / 2) != 0, "scaled center should be painted");
+    }
+
+    /// 语音悬浮层在分数缩放下也不越界、圆角透明、背景半透明。
+    #[test]
+    fn test_voice_overlay_renders_at_fractional_scale() {
+        let theme = test_theme();
+        let mut surface = IcedSurface::new();
+        let scale = 1.5f32;
+        let pw = scaled_dimension(crate::voice::VOICE_WIDTH, scale);
+        let ph = scaled_dimension(crate::voice::VOICE_HEIGHT, scale);
+        let view = crate::voice::VoiceView {
+            phase: crate::voice::VoicePhase::Listening,
+            levels: vec![0.8; crate::voice::BAR_COUNT],
+            text: "你好世界".to_string(),
+            elapsed: std::time::Duration::from_secs(1),
+            committed_chars: 4,
+            warning: None,
+        };
+        let mut pixels = vec![0u8; (pw * ph * 4) as usize];
+        surface.draw_voice_overlay_scaled(&mut pixels, &view, &theme, scale);
+        let alpha = |x: u32, y: u32| pixels[((y * pw + x) * 4 + 3) as usize];
+        assert_eq!(alpha(0, 0), 0, "scaled voice corner should be transparent");
+        assert!(
+            alpha(pw - 30, 10) > 140,
+            "scaled voice background translucent"
+        );
+        assert!(alpha(pw / 2, ph / 2) > 0, "scaled voice bars/text painted");
     }
 
     /// 语音悬浮层：整体半透明（背景 alpha < 255）、频谱条落在频谱区、

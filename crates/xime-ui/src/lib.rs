@@ -8,7 +8,7 @@ pub use candidate::CandidateItem;
 pub use candidate::CandidateList;
 pub use candidate::MoveDirection;
 pub use candidate::PageInfo;
-pub use iced_view::IcedSurface;
+pub use iced_view::{scaled_dimension, IcedSurface};
 pub use menu::{
     grid_cell_width, grid_panel_height, grid_tab_height_total, grid_tab_top, grid_tab_width,
     list_panel_height, list_row_y, menu_button_hit, menu_card_rect, menu_panel_height,
