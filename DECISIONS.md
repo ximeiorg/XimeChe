@@ -1,5 +1,37 @@
 # XimeChe（曦码·澈输入法）重要决策
 
+## 2026-12-22: 分数缩放走 wp_fractional_scale_v1 + wp_viewporter
+
+**问题**：issue #45 报告 KDE Plasma Wayland 150% 缩放下候选框背景/边缘发虚。
+全仓没有 `set_buffer_scale` / `wp_fractional_scale_v1` / `wp_viewporter`，
+所有 SHM buffer 都按逻辑 1x 绘制，合成器只能把 1x 纹理放大到 1.5x，圆角
+SDF 边缘与半透明背景被双线性过滤糊掉。
+
+**决策**：
+
+1. 每个 surface（候选/字根共享、语音 layer surface）创建时挂
+   `wp_fractional_scale_v1` 与 `wp_viewporter`，收到 `preferred_scale` 后
+   按 `scale / 120` 渲染物理 buffer，并用 `set_destination(逻辑宽高)` 把
+   surface 逻辑尺寸固定回原布局。协议要求此时 `wl_surface` buffer scale
+   保持 1。
+2. 合成器不支持分数协议时退到整数缩放：`wl_surface.preferred_buffer_scale`
+   优先，其次 `wl_output.scale`，用 `set_buffer_scale(n)` 提交
+   `逻辑尺寸 × n` 的 buffer。
+3. 逻辑宽高与所有命中几何（菜单/列表/网格/指针坐标）保持原单位不变；
+   缩放只影响物理像素 buffer 与字体/圆角/频谱的光栅密度。
+4. 缩放变化通过共享脏标志通知 daemon 重绘可见窗口：首次
+   `preferred_scale` 往往在首帧 attach 之后才到，不补一帧会停在 1x 模糊帧。
+5. xime-ui 的 iced viewport 直接携带 scale factor（布局仍用逻辑尺寸），
+   自绘 SDF/频谱用物理坐标 + 缩放后的半径/线宽，不引入第二套布局。
+
+**代价**：高 DPI 下 SHM buffer 内存与软件光栅成本按缩放平方增长（150% 为
+2.25×、2x 为 4×），上限钳在 4x；旧合成器只能用整数回退（2x buffer 由合成器
+缩到 1.5x，仍比 1x 清晰但非像素完美）。
+
+**验证**：`scale` 单测覆盖 125%/150%/175%/整数回退/脏标志；xime-ui 新增
+150% 面板与语音渲染测试；全 workspace 测试与双 feature clippy 通过。真机
+KDE 150% 目检待做。
+
 ## 2026-12-07: 跟 libimedesktop / libxime：双引擎与四变体打包
 
 **问题**：`libximecore` 已改名 [libimedesktop](https://github.com/ximeiorg/libimedesktop)，

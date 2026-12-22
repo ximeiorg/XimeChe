@@ -2,6 +2,30 @@
 
 ## 当前状态
 
+**修复 KDE Wayland 分数缩放（150%）下候选框背景发虚（2026-12-22，issue #45）。**
+
+根因：候选窗/字根窗/语音悬浮层的 SHM buffer 一直按逻辑 1x 绘制并 attach，
+KWin 在 125% / 150% / 175% 下只能把整张 buffer 拉伸放大，圆角背景和边缘
+被双线性过滤成朦胧状。
+
+- **Wayland 缩放基础设施**（`xime-wayland/src/scale.rs`）：每个 surface 挂
+  `wp_fractional_scale_v1` + `wp_viewporter`，按 `preferred_scale / 120`
+  渲染物理尺寸 buffer，`wp_viewport.set_destination` 固定逻辑布局尺寸
+  （指针命中/面板展开几何不变）；无分数协议时依次回退
+  `wl_surface.preferred_buffer_scale`（compositor 绑定升到 v6）与
+  `wl_output.scale`，用整数 `set_buffer_scale`。
+- **v1 / v2 / 语音悬浮层**：候选窗、字根窗、layer-shell 语音面板全部走新
+  缩放；缩放变化置脏标志，daemon 主循环取走后重绘当前可见窗口（首次
+  `preferred_scale` 往往晚于第一帧 attach）。
+- **xime-ui 渲染**：`render_scaled` 把 iced viewport 设为物理尺寸 + 缩放
+  因子（布局仍按逻辑像素），SDF 圆角/边框/面板底色/频谱条坐标全部按缩放
+  放大；`draw_panel_scaled`、`draw_root_scaled`、`draw_voice_overlay_scaled`
+  输出物理 buffer，旧 API 保持 1x 兼容。
+
+验证：`cargo test --workspace` 全绿（新增缩放状态 5 项、UI 150% 面板/语音
+渲染 2 项）；两种 feature 的 `clippy --all-targets -D warnings` 通过。
+待真机在 KDE 150% 下目检候选框与菜单面板。
+
 **双引擎（librime / libxime）+ 四变体打包（2026-12-07）。**
 
 `libximecore` 已改名 libimedesktop，并新增纯 Rust 引擎 libxime。本仓完成适配：

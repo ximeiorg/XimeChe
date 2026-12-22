@@ -1,6 +1,7 @@
 use std::os::unix::io::{AsFd, FromRawFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::slice;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tracing::{debug, error};
@@ -21,10 +22,14 @@ use wayland_client::protocol::wl_surface::WlSurface;
 use wayland_client::protocol::*;
 use wayland_client::{event_created_child, globals::registry_queue_init, Connection, EventQueue};
 use wayland_client::{Dispatch, Proxy, QueueHandle};
+use wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1;
+use wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1::WpFractionalScaleV1;
+use wayland_protocols::wp::viewporter::client::wp_viewport::WpViewport;
 use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::ZwlrLayerShellV1;
 use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1;
 use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::ZwlrLayerSurfaceV1;
 
+use crate::scale::{integer_buffer_scale, scaled_dimension, ScaleContext, SurfaceScale};
 use crate::voice_layer::VoicePanel;
 use xime_ui::voice::VoiceView;
 use xime_ui::{
@@ -95,6 +100,10 @@ pub struct InputMethodV1Data {
     /// 楔死探测：已发出未 ack 的 wl_display.sync 时刻（wl_callback Done 时
     /// 清空）。超时未 ack = 合成器侧连接楔死，dispatch 返回 Err 交给自愈。
     pub sync_outstanding: Arc<Mutex<Option<Instant>>>,
+    /// 已绑定 wl_output 报告的整数缩放（无分数协议时的回退）。
+    pub output_scale: Arc<Mutex<i32>>,
+    /// 任一 surface 的缩放值变化（daemon 据此重绘已显示窗口）。
+    pub scale_dirty: Arc<AtomicBool>,
 }
 
 impl InputMethodV1Data {
@@ -157,13 +166,20 @@ impl Dispatch<WlSeat, InputMethodV1Data> for InputMethodV1Data {
 
 impl Dispatch<WlOutput, InputMethodV1Data> for InputMethodV1Data {
     fn event(
-        _state: &mut InputMethodV1Data,
+        state: &mut InputMethodV1Data,
         _proxy: &WlOutput,
-        _event: <WlOutput as Proxy>::Event,
+        event: <WlOutput as Proxy>::Event,
         _data: &InputMethodV1Data,
         _conn: &wayland_client::Connection,
         _qhandle: &QueueHandle<InputMethodV1Data>,
     ) {
+        if let wl_output::Event::Scale { factor } = event {
+            if factor > 0 {
+                if let Ok(mut scale) = state.output_scale.lock() {
+                    *scale = factor;
+                }
+            }
+        }
     }
 }
 
@@ -552,27 +568,6 @@ impl Dispatch<WlShm, InputMethodV1Data> for InputMethodV1Data {
     }
 }
 
-impl Dispatch<WlSurface, InputMethodV1Data> for InputMethodV1Data {
-    fn event(
-        _state: &mut InputMethodV1Data,
-        _proxy: &WlSurface,
-        event: <WlSurface as Proxy>::Event,
-        _data: &InputMethodV1Data,
-        _conn: &wayland_client::Connection,
-        _qhandle: &QueueHandle<InputMethodV1Data>,
-    ) {
-        match event {
-            wl_surface::Event::Enter { output: _ } => {
-                debug!("Surface enter output");
-            }
-            wl_surface::Event::Leave { output: _ } => {
-                debug!("Surface leave output");
-            }
-            _ => {}
-        }
-    }
-}
-
 impl Dispatch<WlBuffer, InputMethodV1Data> for InputMethodV1Data {
     fn event(
         _state: &mut InputMethodV1Data,
@@ -664,6 +659,11 @@ pub struct WaylandConnectionV1 {
     has_v1_global: bool,
     panel_surface: Option<ZwpInputPanelSurfaceV1>,
     candidate_surface: Option<WlSurface>,
+    candidate_scale: Option<SurfaceScale>,
+    candidate_viewport: Option<WpViewport>,
+    #[allow(dead_code)]
+    candidate_fractional: Option<WpFractionalScaleV1>,
+    scale_ctx: ScaleContext,
     current_buffer: Option<WlBuffer>,
     current_pool: Option<WlShmPool>,
     renderer: Option<IcedSurface>,
@@ -713,7 +713,7 @@ impl WaylandConnectionV1 {
 
         let pointer: Option<WlPointer> = seat.as_ref().map(|s| s.get_pointer(qh, state.clone()));
 
-        let compositor: Option<WlCompositor> = globals.bind(qh, 1..=4, state.clone()).ok();
+        let compositor: Option<WlCompositor> = globals.bind(qh, 1..=6, state.clone()).ok();
 
         let shm: Option<WlShm> = globals.bind(qh, 1..=1, state.clone()).ok();
 
@@ -721,7 +721,19 @@ impl WaylandConnectionV1 {
 
         let input_panel: Option<ZwpInputPanelV1> = globals.bind(qh, 1..=1, state.clone()).ok();
 
-        let output: Option<WlOutput> = globals.bind(qh, 1..=1, state.clone()).ok();
+        let output: Option<WlOutput> = globals.bind(qh, 1..=4, state.clone()).ok();
+
+        let viewporter: Option<
+            wayland_protocols::wp::viewporter::client::wp_viewporter::WpViewporter,
+        > = globals.bind(qh, 1..=1, state.clone()).ok();
+        let fractional_manager: Option<WpFractionalScaleManagerV1> =
+            globals.bind(qh, 1..=1, state.clone()).ok();
+        let scale_ctx = ScaleContext::new(
+            fractional_manager,
+            viewporter,
+            state.output_scale.clone(),
+            state.scale_dirty.clone(),
+        );
 
         let layer_shell: Option<ZwlrLayerShellV1> = globals.bind(qh, 1..=5, state.clone()).ok();
 
@@ -742,10 +754,14 @@ impl WaylandConnectionV1 {
             has_v1_global,
             panel_surface: None,
             candidate_surface: None,
+            candidate_scale: None,
+            candidate_viewport: None,
+            candidate_fractional: None,
+            scale_ctx: scale_ctx.clone(),
             current_buffer: None,
             current_pool: None,
             renderer: None,
-            voice: VoicePanel::new(layer_shell),
+            voice: VoicePanel::new(layer_shell, scale_ctx.clone()),
             last_sync_probe: Instant::now(),
         })
     }
@@ -869,6 +885,13 @@ impl WaylandConnectionV1 {
         }
     }
 
+    /// 取走「缩放值变化」标志（daemon 用于重绘当前可见窗口）。
+    pub fn take_scale_changed(&self) -> bool {
+        self.state
+            .scale_dirty
+            .swap(false, std::sync::atomic::Ordering::AcqRel)
+    }
+
     /// 面板展开视图（菜单网格/内容网格）。
     pub fn panel_page(&self) -> Option<PanelPage> {
         self.state.panel_page
@@ -983,6 +1006,9 @@ impl WaylandConnectionV1 {
         self.panel_surface = None;
         self.voice.destroy();
         self.candidate_surface = None;
+        self.candidate_scale = None;
+        self.candidate_viewport = None;
+        self.candidate_fractional = None;
         self.current_buffer = None;
         self.current_pool = None;
         self.input_panel = None;
@@ -1001,12 +1027,17 @@ impl WaylandConnectionV1 {
 
         let qh = self.event_queue.handle();
 
-        let surface = compositor.create_surface(&qh, self.state.clone());
+        let scale = self.scale_ctx.new_surface_scale();
+        let surface = compositor.create_surface(&qh, scale.clone());
+        let (viewport, fractional) = self.scale_ctx.attach(&surface, &qh, &scale);
 
         let panel_surface = input_panel.get_input_panel_surface(&surface, &qh, self.state.clone());
         panel_surface.set_overlay_panel();
 
         self.candidate_surface = Some(surface);
+        self.candidate_scale = Some(scale);
+        self.candidate_viewport = viewport;
+        self.candidate_fractional = fractional;
         self.panel_surface = Some(panel_surface);
 
         self.connection
@@ -1065,8 +1096,15 @@ impl WaylandConnectionV1 {
         let surface_obj = self.candidate_surface.clone().unwrap();
         let qh = self.event_queue.handle();
 
-        let stride = width * 4;
-        let shm_size = stride * height;
+        let scale = self
+            .candidate_scale
+            .as_ref()
+            .map(SurfaceScale::factor)
+            .unwrap_or(1.0);
+        let physical_width = scaled_dimension(width, scale);
+        let physical_height = scaled_dimension(height, scale);
+        let stride = physical_width * 4;
+        let shm_size = stride * physical_height;
 
         // Create SHM pool (doesn't borrow self since we pass cloned resources)
         let fd = Self::create_anonymous_file(shm_size)?;
@@ -1074,7 +1112,7 @@ impl WaylandConnectionV1 {
         self.current_pool = Some(pool.clone());
 
         // mmap SHM buffer and draw with iced
-        let buf_size = (width * height * 4) as usize;
+        let buf_size = (physical_width * physical_height * 4) as usize;
         let size_nonzero = std::num::NonZero::new(buf_size).expect("size should be non-zero");
 
         let ptr = unsafe {
@@ -1093,7 +1131,7 @@ impl WaylandConnectionV1 {
             unsafe { slice::from_raw_parts_mut(ptr.as_ptr() as *mut u8, buf_size) };
 
         // 统一 iced 绘制：候选栏 + 菜单按钮 + 展开视图（菜单网格/内容网格）
-        surface.draw_panel(
+        surface.draw_panel_scaled(
             pixels,
             width,
             height,
@@ -1103,6 +1141,7 @@ impl WaylandConnectionV1 {
             page,
             &self.state.panel_list.clone(),
             &self.state.panel_grid.clone(),
+            scale,
         );
 
         unsafe {
@@ -1115,8 +1154,8 @@ impl WaylandConnectionV1 {
 
         let buffer = pool.create_buffer(
             0,
-            width as i32,
-            height as i32,
+            physical_width as i32,
+            physical_height as i32,
             stride as i32,
             wl_shm::Format::Argb8888,
             &qh,
@@ -1124,9 +1163,18 @@ impl WaylandConnectionV1 {
         );
         self.current_buffer = Some(buffer.clone());
 
+        // 分数缩放：buffer 按物理像素渲染，viewport 把逻辑尺寸固定回布局尺寸；
+        // 没有 viewporter 时退回整数 buffer scale。
+        if let Some(viewport) = &self.candidate_viewport {
+            surface_obj.set_buffer_scale(1);
+            viewport.set_destination(width as i32, height as i32);
+        } else {
+            surface_obj.set_buffer_scale(integer_buffer_scale(scale));
+        }
+
         // 候选栏（buffer 顶部候选栏高度）锚定光标，菜单面板在其下方展开。
         surface_obj.attach(Some(&buffer), 0, 0);
-        surface_obj.damage_buffer(0, 0, width as i32, height as i32);
+        surface_obj.damage_buffer(0, 0, physical_width as i32, physical_height as i32);
         surface_obj.commit();
 
         Ok(())
@@ -1192,20 +1240,27 @@ impl WaylandConnectionV1 {
 
         let qh = self.event_queue.handle();
 
-        let stride = width * 4;
-        let size = stride * height;
+        let scale = self
+            .candidate_scale
+            .as_ref()
+            .map(SurfaceScale::factor)
+            .unwrap_or(1.0);
+        let physical_width = scaled_dimension(width, scale);
+        let physical_height = scaled_dimension(height, scale);
+        let stride = physical_width * 4;
+        let size = stride * physical_height;
 
         let fd = Self::create_anonymous_file(size)?;
         let pool = shm.create_pool(fd.as_fd(), size as i32, &qh, self.state.clone());
         self.current_pool = Some(pool.clone());
 
-        self.draw_root(&fd, width, height, key, root, theme, &mut surface)?;
+        self.draw_root(&fd, width, height, scale, key, root, theme, &mut surface)?;
         self.renderer = Some(surface);
 
         let buffer = pool.create_buffer(
             0,
-            width as i32,
-            height as i32,
+            physical_width as i32,
+            physical_height as i32,
             stride as i32,
             wl_shm::Format::Argb8888,
             &qh,
@@ -1213,8 +1268,15 @@ impl WaylandConnectionV1 {
         );
         self.current_buffer = Some(buffer.clone());
 
+        if let Some(viewport) = &self.candidate_viewport {
+            surface_obj.set_buffer_scale(1);
+            viewport.set_destination(width as i32, height as i32);
+        } else {
+            surface_obj.set_buffer_scale(integer_buffer_scale(scale));
+        }
+
         surface_obj.attach(Some(&buffer), 0, 0);
-        surface_obj.damage_buffer(0, 0, width as i32, height as i32);
+        surface_obj.damage_buffer(0, 0, physical_width as i32, physical_height as i32);
         surface_obj.commit();
 
         self.connection
@@ -1270,12 +1332,13 @@ impl WaylandConnectionV1 {
         fd: &OwnedFd,
         width: u32,
         height: u32,
+        scale: f32,
         key: char,
         root: &str,
         theme: &PanelTheme,
         surface: &mut IcedSurface,
     ) -> Result<()> {
-        let size = (width * height * 4) as usize;
+        let size = (scaled_dimension(width, scale) * scaled_dimension(height, scale) * 4) as usize;
         let size_nonzero = std::num::NonZero::new(size).expect("size should be non-zero");
 
         let ptr = unsafe {
@@ -1292,7 +1355,7 @@ impl WaylandConnectionV1 {
 
         let pixels: &mut [u8] = unsafe { slice::from_raw_parts_mut(ptr.as_ptr() as *mut u8, size) };
 
-        surface.draw_root(pixels, width, height, key, root, theme);
+        surface.draw_root_scaled(pixels, width, height, key, root, theme, scale);
 
         unsafe {
             nix::sys::mman::munmap(ptr, size)

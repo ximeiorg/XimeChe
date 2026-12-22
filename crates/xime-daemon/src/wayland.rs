@@ -919,6 +919,31 @@ impl WaylandLoop {
                     );
                 }
 
+                // 合成器缩放变化（分数 DPI / 换屏）：按新缩放重绘已显示窗口。
+                // 首次首选缩放事件通常晚于第一帧 attach，不重绘会停在 1x 模糊帧。
+                if c.take_scale_changed() {
+                    debug!("Surface scale changed, redrawing visible surfaces");
+                    if voice.visible {
+                        self.redraw_voice_overlay(c.as_mut(), &mut voice, &theme);
+                    }
+                    match panel_state {
+                        PanelState::Open(page) => self.show_panel_page(
+                            c.as_mut(),
+                            &panel,
+                            page,
+                            &theme,
+                            &mut candidate_window_visible,
+                        ),
+                        PanelState::Closed if candidate_window_visible => self
+                            .redraw_menu_candidates(
+                                c.as_mut(),
+                                &theme,
+                                &mut candidate_window_visible,
+                            ),
+                        _ => {}
+                    }
+                }
+
                 // 主题切换后的候选栏重绘（仅候选栏可见且面板未展开时）
                 if pending_theme_redraw {
                     pending_theme_redraw = false;
