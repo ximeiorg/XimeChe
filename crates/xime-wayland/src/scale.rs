@@ -27,6 +27,8 @@ use crate::im_v2::InputMethodData;
 
 /// 首选缩放比上限（防止异常协议值把 SHM buffer 撑爆）。
 const MAX_SCALE: f32 = 4.0;
+/// 首选缩放比下限（KDE 允许 75% 等下采样缩放，不能钳到 1.0，否则仍被合成器缩小发虚）。
+const MIN_SCALE: f32 = 0.25;
 
 /// 一个 surface 的缩放状态（同时作为该 wl_surface 的 user data，接收
 /// `preferred_buffer_scale`；分数对象事件也写回这里）。
@@ -62,11 +64,11 @@ impl SurfaceScale {
         }
     }
 
-    /// 当前应采用的缩放比（>= 1）。分数协议优先，其次整数回退。
+    /// 当前应采用的缩放比。分数协议优先，其次整数回退。
     pub fn factor(&self) -> f32 {
         if let Some(scale) = self.fractional_preferred.lock().ok().and_then(|g| *g) {
             if scale > 0 {
-                return (scale as f32 / 120.0).clamp(1.0, MAX_SCALE);
+                return (scale as f32 / 120.0).clamp(MIN_SCALE, MAX_SCALE);
             }
         }
         let preferred = self
@@ -305,6 +307,15 @@ mod tests {
         scale.set_fractional_preferred(150); // 125%
         assert!((scale.factor() - 1.25).abs() < f32::EPSILON);
         assert!(scale.dirty.swap(false, Ordering::AcqRel));
+    }
+
+    #[test]
+    fn fractional_preferred_below_one_is_preserved() {
+        let scale = SurfaceScale::default();
+        scale.set_fractional_preferred(90); // 75%
+        assert!((scale.factor() - 0.75).abs() < f32::EPSILON);
+        assert_eq!(scaled_dimension(320, 0.75), 240);
+        assert_eq!(scaled_dimension(36, 0.75), 27);
     }
 
     #[test]
