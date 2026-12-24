@@ -28,6 +28,22 @@ impl XimeDaemon {
 
 #[interface(name = "org.xime.Xime.Controller")]
 impl XimeDaemon {
+    /// COSMIC / 通用 Wayland v2 模式：由 daemon 自行连接 `$WAYLAND_DISPLAY`。
+    async fn open_wayland_env(&self, display_name: String) -> zbus::fdo::Result<()> {
+        debug!("Received OpenWaylandEnv(display={})", display_name);
+        if display_name.trim().is_empty() {
+            return Err(zbus::fdo::Error::InvalidArgs(
+                "display_name cannot be empty".to_string(),
+            ));
+        }
+
+        self.command_tx
+            .send(DaemonCommand::OpenWaylandEnv(display_name))
+            .map_err(|e| zbus::fdo::Error::Failed(e.to_string()))?;
+
+        Ok(())
+    }
+
     async fn open_wayland_socket(&self, fd: Fd<'_>, display_name: String) -> zbus::fdo::Result<()> {
         let raw_fd = fd.as_raw_fd();
         debug!(

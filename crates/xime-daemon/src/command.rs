@@ -7,6 +7,7 @@ pub enum DaemonCommand {
     Deploy,
     ReloadStyle,
     ReloadPlugins,
+    OpenWaylandEnv(String),
     SelectSchema(String, oneshot::Sender<bool>),
     /// 读取用户词典词条（设置程序词典页）。在 wayland 线程执行：levers
     /// 导出要求 userdb 独占（关会话→导出→重建，见 RimeEngine::
