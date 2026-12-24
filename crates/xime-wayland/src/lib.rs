@@ -13,6 +13,7 @@ pub use im_v1::{
     Error as ErrorV1, InputMethodV1Data, InputMethodV1State, Result as ResultV1,
     WaylandConnectionV1,
 };
+use tracing::info;
 
 use std::os::unix::io::OwnedFd;
 use std::os::unix::net::UnixStream;
@@ -443,20 +444,20 @@ pub fn connect_im_from_fd(fd: OwnedFd) -> Result<Box<dyn ImBackend>, String> {
     let stream = UnixStream::from(fd);
     let backend = Backend::connect(stream).map_err(|e| format!("Failed to connect: {e}"))?;
     let connection = Connection::from_backend(backend);
-    connect_im_with_connection(connection)
+    connect_im_with_connection(connection, false)
 }
 
 /// Connect to the compositor via `$WAYLAND_DISPLAY` (standalone mode, e.g.
 /// GNOME where there is no launcher) and select the best available backend.
 pub fn connect_im_to_env() -> Result<Box<dyn ImBackend>, String> {
     let connection = Connection::connect_to_env().map_err(|e| format!("Failed to connect: {e}"))?;
-    connect_im_with_connection(connection)
+    connect_im_with_connection(connection, true)
 }
 
-fn connect_im_with_connection(connection: Connection) -> Result<Box<dyn ImBackend>, String> {
-    // Probe which input method protocol the compositor exposes. Each event
-    // queue needs its own registry initialization; the probe queue is
-    // discarded before the real one is created.
+fn connect_im_with_connection(
+    connection: Connection,
+    prefer_v2: bool,
+) -> Result<Box<dyn ImBackend>, String> {
     let (has_v1, has_v2) = {
         let (globals, _probe_queue) = registry_queue_init::<im_v1::InputMethodV1Data>(&connection)
             .map_err(|e| format!("Failed to probe globals: {e}"))?;
@@ -471,24 +472,41 @@ fn connect_im_with_connection(connection: Connection) -> Result<Box<dyn ImBacken
         )
     };
 
-    if has_v1 {
-        let (globals, event_queue) = registry_queue_init(&connection)
-            .map_err(|e| format!("Failed to init registry: {e}"))?;
-        let qh = event_queue.handle();
-        let c =
-            im_v1::WaylandConnectionV1::init_from_registry(connection, globals, event_queue, &qh)
+    let order: &[u8] = if prefer_v2 { &[2, 1] } else { &[1, 2] };
+    for &ver in order {
+        match ver {
+            1 if has_v1 => {
+                let (globals, event_queue) = registry_queue_init(&connection)
+                    .map_err(|e| format!("Failed to init registry: {e}"))?;
+                let qh = event_queue.handle();
+                let c = im_v1::WaylandConnectionV1::init_from_registry(
+                    connection,
+                    globals,
+                    event_queue,
+                    &qh,
+                )
                 .map_err(|e| e.to_string())?;
-        return Ok(Box::new(c));
-    }
+                info!("Selected Wayland IM backend: v1");
+                return Ok(Box::new(c));
+            }
+            2 if has_v2 => {
+                let (globals, event_queue) = registry_queue_init(&connection)
+                    .map_err(|e| format!("Failed to init registry: {e}"))?;
+                let qh = event_queue.handle();
+                let mut c = im_v2::WaylandConnectionV2::init_from_registry(
+                    connection,
+                    globals,
+                    event_queue,
+                    &qh,
+                )
+                .map_err(|e| e.to_string())?;
+                c.create_input_method().map_err(|e| e.to_string())?;
+                info!("Selected Wayland IM backend: v2");
+                return Ok(Box::new(c));
+            }
 
-    if has_v2 {
-        let (globals, event_queue) = registry_queue_init(&connection)
-            .map_err(|e| format!("Failed to init registry: {e}"))?;
-        let qh = event_queue.handle();
-        let c =
-            im_v2::WaylandConnectionV2::init_from_registry(connection, globals, event_queue, &qh)
-                .map_err(|e| e.to_string())?;
-        return Ok(Box::new(c));
+            _ => {}
+        }
     }
 
     Err("No input method protocol available on this display".to_string())
