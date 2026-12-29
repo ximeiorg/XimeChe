@@ -2,7 +2,32 @@
 
 ## 当前状态
 
-**修复 KDE Wayland 分数缩放（150%）下候选框背景发虚（2026-12-22，issue #45）。**
+**修复 v2 后端从不调用 `get_input_method`，非 KWin 合成器打不出中文
+（2026-12-29，LXQt/labwc 实锤）。**
+
+现象：LXQt (labwc) 会话下按键直通应用，打拼音出字母，daemon 日志里连
+一条事件都没有——托盘在、连接"成功"，就是没反应。
+
+根因：v1 与 v2 的 IM 对象来源不同。`zwp_input_method_v1` 本身就是
+global，`init_from_registry` 直接 bind；而 `zwp_input_method_manager_v2`
+global 只是 manager，必须再 `manager.get_input_method(seat)` 合成器侧才
+存在 IM 对象。`connect_im_with_connection` 的 v2 分支只做了 init，
+`create_input_method()` 在全仓没有任何调用点（只有 `unavailable` 事件
+触发 `handle_unavailable` 时才内联重建——而没建过对象就不会有
+`unavailable`）。KWin 会话走 v1 所以一直没事；labwc / GNOME 等纯 v2
+合成器全军覆没。
+
+- **`lib.rs`**：v2 分支 init 后立即 `create_input_method()`，失败按连接
+  失败处理（daemon 现有 heal 链兜底）。fd 与直连两条路径都经过这里。
+- **`im_v2.rs`**：`create_input_method` 把虚拟键盘改为可选——
+  `zwp_virtual_keyboard_manager_v1` 是 wlroots 扩展，GNOME 不挂这个
+  global，原来 `ok_or(NoVirtualKeyboardManager)` 会让整条连接失败；
+  缺它只是 `forward_key` / grab Keymap 转发成 no-op，IM 本体照常。
+
+验证：`cargo test --workspace` 全绿；两种 feature 的 clippy
+`--all-targets -D warnings` 通过；LXQt/labwc 真机打拼音出中文。
+
+**上一项：修复 KDE Wayland 分数缩放（150%）下候选框背景发虚（2026-12-22，issue #45）。**
 
 根因：候选窗/字根窗/语音悬浮层的 SHM buffer 一直按逻辑 1x 绘制并 attach，
 KWin 在 125% / 150% / 175% 下只能把整张 buffer 拉伸放大，圆角背景和边缘

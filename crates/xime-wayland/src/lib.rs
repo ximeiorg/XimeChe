@@ -485,9 +485,19 @@ fn connect_im_with_connection(connection: Connection) -> Result<Box<dyn ImBacken
         let (globals, event_queue) = registry_queue_init(&connection)
             .map_err(|e| format!("Failed to init registry: {e}"))?;
         let qh = event_queue.handle();
-        let c =
+        let mut c =
             im_v2::WaylandConnectionV2::init_from_registry(connection, globals, event_queue, &qh)
                 .map_err(|e| e.to_string())?;
+        // v2 与 v1 的对象来源不同：v1 的 zwp_input_method_v1 本身就是
+        // global，init 直接 bind；v2 的 init 只 bind manager，必须再
+        // `manager.get_input_method(seat)` 才存在 IM 对象。
+        //
+        // 2026-12-29 LXQt/labwc 实锤：不调用时连接照样"成功"（manager
+        // global 在 registry 里看得见），但合成器侧没有我们的 IM 对象——
+        // capabilities/activate 永远不来，按键直通应用，打拼音出字母，
+        // 日志里连一条事件都没有。fd 与直连两条路径都经过这里。
+        c.create_input_method()
+            .map_err(|e| format!("Failed to create input method: {e}"))?;
         return Ok(Box::new(c));
     }
 

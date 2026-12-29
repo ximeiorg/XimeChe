@@ -859,28 +859,43 @@ impl WaylandConnectionV2 {
         self.input_method.as_ref().ok_or(Error::NoInputMethod)
     }
 
+    /// 向合成器请求本客户端的 `zwp_input_method_v2` 对象。
+    ///
+    /// v1 的 `zwp_input_method_v1` 本身就是 global，bind 即得；v2 的
+    /// global 只是 manager，必须再 `get_input_method(seat)` 才存在 IM
+    /// 对象（labwc 实测：不调用时连接照样"成功"，但 capabilities/
+    /// activate 永远不来，按键直通应用）。虚拟键盘协议（`zwp_virtual_
+    /// keyboard_manager_v1`）是 wlroots 扩展，GNOME 等合成器不挂这个
+    /// global——缺它只是 [`WaylandConnectionV2::forward_key`] 与 grab
+    /// Keymap 转发成 no-op，不能让整条连接失败，所以按 Option 处理。
     pub fn create_input_method(&mut self) -> Result<()> {
         let seat = self.get_seat()?.clone();
         let manager = self.get_input_method_manager()?.clone();
-        let vk_manager = self
-            .virtual_keyboard_manager
-            .as_ref()
-            .ok_or(Error::NoVirtualKeyboardManager)?
-            .clone();
 
         let qh = self.event_queue.handle();
 
         let input_method = manager.get_input_method(&seat, &qh, self.state.clone());
         self.input_method = Some(input_method);
 
-        let virtual_keyboard = vk_manager.create_virtual_keyboard(&seat, &qh, self.state.clone());
-        if let Ok(mut vk) = self.state.virtual_keyboard.lock() {
-            *vk = Some(virtual_keyboard);
+        match self.virtual_keyboard_manager.as_ref() {
+            Some(vk_manager) => {
+                let virtual_keyboard =
+                    vk_manager.create_virtual_keyboard(&seat, &qh, self.state.clone());
+                if let Ok(mut vk) = self.state.virtual_keyboard.lock() {
+                    *vk = Some(virtual_keyboard);
+                }
+            }
+            None => {
+                debug!(
+                    "No zwp_virtual_keyboard_manager_v1 global; \
+                     key forwarding disabled (IM still works)"
+                );
+            }
         }
 
         self.sync_roundtrip()?;
 
-        debug!("Created input method v2 + virtual keyboard");
+        debug!("Created input method v2 (+ virtual keyboard if available)");
         Ok(())
     }
 
