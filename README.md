@@ -80,17 +80,27 @@ Wayland 连接 → 按键事件 → Rime → 候选词 → 提交文本
 
 ### 系统依赖
 
-- `librime` (>= 1.8) - Rime 输入法引擎（**仅默认后端需要**；libxime 版不需要）
-- `libxkbcommon` (>= 1.0) - 键盘布局处理
-- 安装脚本（`install.sh` / `dev-install.sh`）还需要 `curl` 或 `wget` 下载
-  rime-wubi 方案包，以及 `unzip` / `bsdtar` / `python3` 之一解压
+Debian/Ubuntu 包名（括注 Fedora/openSUSE 等价物），每行给出 crate 链——2026-12 在
+Debian 13 真机逐一验证过，链记下来，下次源码构建不用一个一个报错去重新发现：
 
-安装方法：
+| Debian/Ubuntu | Fedora/openSUSE | crate 链 | 阶段 |
+|---|---|---|---|
+| `librime-dev` | `librime-devel` | librime-sys2 → pkg-config `librime`；仅默认引擎后端需要（libxime 版不要） | 构建+链接 |
+| `libxkbcommon-dev` | `libxkbcommon-devel` | xkbcommon → keysym 转换 | 构建+链接 |
+| `libdbus-1-dev` | `dbus-devel` | libdbus-sys ← dbus ← dbus-secret-service ← keyring（xime-plugin 配置主密钥） | 构建+链接 |
+| `libclang-dev` | `clang-libs` | clang-sys/bindgen ← libquickjs-ng-sys（QuickJS FFI 绑定） | 构建 |
+| `clang` | `clang` | libquickjs-ng-sys 的 build.rs 在非 NDK 桌面构建时钉死 `clang` 二进制编 C 源码；绕行：`TARGET_CC=gcc` | 构建 |
+| `libasound2-dev` | `alsa-devel` | alsa-sys ← alsa ← cpal ← xime-speech-service ← xime-speechd（麦克风录音） | 构建（speechd） |
+| `libwayland-dev` | `wayland-devel` | wayland-sys 默认 dlopen（daemon 的 ldd 里没有 wayland），运行期解析 `libwayland-client.so.0`；dev 包只是保险 | 可选 |
+| `curl` 或 `wget`、`unzip`/`bsdtar`/`python3` | 同左 | 安装脚本下载、解压 rime-wubi 方案包 | 安装 |
 
-```bash
-# Ubuntu/Debian
-sudo apt install librime-dev libxkbcommon-dev
-```
+**不需要系统包的（crate 自带/vendored）**：sqlite3（rusqlite bundled，xime-config 的
+xime.db 用）、zstd（zip ← xime-plugin）、bz2（bzip2 ← xime-daemon）、QuickJS C 源码、
+sherpa-onnx/onnxruntime（speechd 随包自带，见 packaging/README）。
+
+构建后 daemon 动态链接的系统库只有 `libxkbcommon.so.0` 与 `libdbus-1.so.3` 两个，
+其余静态或 dlopen。运行库清单（deb Depends / rpm Requires）见
+[packaging/README.md](packaging/README.md)。
 
 五笔方案数据来自上游 `kingzcheung/rime-wubi` 的 **2.2.2-extra** release 包，安装
 脚本会下载、校验 sha256 并部署到共享数据目录（`~/.local/share/xime/rime-data` 或
@@ -122,23 +132,32 @@ deb / rpm / Arch / 便携包都**内置**了 rime-wubi 方案数据（打包时�
 
 ### 开发安装
 
-构建依赖（Debian/Ubuntu）：
+构建依赖（Debian/Ubuntu，配系统 librime-dev；各包用途见上面依赖表）：
 
 ```bash
 sudo apt install -y \
   build-essential cmake pkg-config \
+  librime-dev libxkbcommon-dev libdbus-1-dev \
+  libclang-dev clang libasound2-dev libwayland-dev libx11-dev
+```
+
+从源码构建 librime（dist/子模块）时，另加 librime 自己的构建依赖：
+
+```bash
+sudo apt install -y \
   libboost-dev libboost-regex-dev libboost-filesystem-dev \
   libboost-locale-dev libboost-program-options-dev \
   libgoogle-glog-dev libgflags-dev \
-  libyaml-cpp-dev libleveldb-dev libmarisa-dev libopencc-dev \
-  libx11-dev libwayland-dev libxkbcommon-dev
+  libyaml-cpp-dev libleveldb-dev libmarisa-dev libopencc-dev
 ```
 
 ```bash
 ./dev-install.sh
 ```
 
-安装后需要重新登录 KDE Plasma 或重启 KWin。
+安装后注销重登：KDE Plasma 走 KWin VirtualKeyboard 机制（launcher 收 fd 递给
+daemon）；LXQt (labwc) / GNOME / COSMIC / sway 等走 XDG autostart，daemon 直连
+`$WAYLAND_DISPLAY` 绑 `zwp_input_method_manager_v2`。
 
 ## 配置
 

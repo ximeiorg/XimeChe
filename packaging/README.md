@@ -154,7 +154,7 @@ cargo deb -p xime --variant libxime-cuda
 
 # rpm（Fedora 上）；libxime 版加 --define "_engine libxime"
 dnf install rpm-build cargo rust git gcc gcc-c++ make pkgconf-pkg-config \
-            librime-devel libxkbcommon-devel wayland-devel dbus-devel \
+            librime-devel libxkbcommon-devel wayland-devel dbus-devel alsa-devel \
             fontconfig-devel freetype-devel clang clang-devel
 rpmbuild -bb packaging/rpm/xime.spec --define "_topdir $PWD/rpmbuild"
 rpmbuild -bb packaging/rpm/xime.spec --define "_topdir $PWD/rpmbuild" \
