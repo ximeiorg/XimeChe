@@ -8,6 +8,9 @@ use xkbcommon::xkb::{
 use crate::Error;
 use crate::Result;
 
+use std::io::{Read, Seek, SeekFrom};
+
+use xkbcommon::xkb::{COMPILE_NO_FLAGS, FORMAT_TEXT_V1};
 /// Key binding parsed from string like "Ctrl+Alt+F1"
 #[derive(Debug, Clone, Default)]
 pub struct KeyBinding {
@@ -103,15 +106,40 @@ impl XkbContext {
 
     pub fn set_keymap_from_owned_fd(&mut self, owned_fd: OwnedFd, size: usize) -> Result<()> {
         let mut file = File::from(owned_fd);
+        let _ = file.seek(SeekFrom::Start(0));
 
         debug!("Loading keymap from file (size: {} bytes)", size);
 
-        let keymap = Keymap::new_from_file(
-            &self.context,
-            &mut file,
-            xkbcommon::xkb::KEYMAP_FORMAT_TEXT_V1,
-            xkbcommon::xkb::KEYMAP_COMPILE_NO_FLAGS,
-        );
+        let mut buf = Vec::with_capacity(size);
+        let read_res = if size > 0 {
+            (&mut file).take(size as u64).read_to_end(&mut buf)
+        } else {
+            file.read_to_end(&mut buf)
+        };
+
+        let keymap = match read_res {
+            Ok(_) => {
+                // Wayland keymap 常见以 '\0' 结尾，去掉尾部 NUL 再交给 new_from_string
+                while matches!(buf.last(), Some(0)) {
+                    buf.pop();
+                }
+                let text = String::from_utf8_lossy(&buf);
+                Keymap::new_from_string(
+                    &self.context,
+                    text.into_owned(),
+                    FORMAT_TEXT_V1,
+                    COMPILE_NO_FLAGS,
+                )
+            }
+            Err(e) => {
+                debug!(
+                    "Failed to read keymap fd: {}, falling back to new_from_file",
+                    e
+                );
+                let _ = file.seek(SeekFrom::Start(0));
+                Keymap::new_from_file(&self.context, &mut file, FORMAT_TEXT_V1, COMPILE_NO_FLAGS)
+            }
+        };
 
         match keymap {
             Some(km) => {
