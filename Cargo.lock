@@ -119,10 +119,11 @@ dependencies = [
 [[package]]
 name = "algo"
 version = "0.1.0"
-source = "git+https://github.com/ximeiorg/libxime.git?rev=dc95c6c3505cce3e33d9a6ec5652a2f293b1668f#dc95c6c3505cce3e33d9a6ec5652a2f293b1668f"
+source = "git+https://github.com/ximeiorg/libxime.git?rev=3bf4ee8b13c4340cdfcb823ddae8476ff49306fe#3bf4ee8b13c4340cdfcb823ddae8476ff49306fe"
 dependencies = [
  "config",
  "engine",
+ "fancy-regex",
  "regex",
  "storage",
 ]
@@ -249,14 +250,15 @@ checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 [[package]]
 name = "api"
 version = "0.1.0"
-source = "git+https://github.com/ximeiorg/libxime.git?rev=dc95c6c3505cce3e33d9a6ec5652a2f293b1668f#dc95c6c3505cce3e33d9a6ec5652a2f293b1668f"
+source = "git+https://github.com/ximeiorg/libxime.git?rev=3bf4ee8b13c4340cdfcb823ddae8476ff49306fe#3bf4ee8b13c4340cdfcb823ddae8476ff49306fe"
 dependencies = [
  "algo",
+ "chrono",
+ "common",
  "config",
  "dict",
  "engine",
  "gears",
- "levers",
  "plugin-correction",
  "plugin-lua",
  "plugin-octagram",
@@ -1130,7 +1132,7 @@ dependencies = [
 [[package]]
 name = "common"
 version = "0.1.0"
-source = "git+https://github.com/ximeiorg/libxime.git?rev=dc95c6c3505cce3e33d9a6ec5652a2f293b1668f#dc95c6c3505cce3e33d9a6ec5652a2f293b1668f"
+source = "git+https://github.com/ximeiorg/libxime.git?rev=3bf4ee8b13c4340cdfcb823ddae8476ff49306fe#3bf4ee8b13c4340cdfcb823ddae8476ff49306fe"
 
 [[package]]
 name = "compression-codecs"
@@ -1161,7 +1163,7 @@ dependencies = [
 [[package]]
 name = "config"
 version = "0.1.0"
-source = "git+https://github.com/ximeiorg/libxime.git?rev=dc95c6c3505cce3e33d9a6ec5652a2f293b1668f#dc95c6c3505cce3e33d9a6ec5652a2f293b1668f"
+source = "git+https://github.com/ximeiorg/libxime.git?rev=3bf4ee8b13c4340cdfcb823ddae8476ff49306fe#3bf4ee8b13c4340cdfcb823ddae8476ff49306fe"
 dependencies = [
  "serde-saphyr",
  "serde_json",
@@ -1553,7 +1555,7 @@ checksum = "9e9de72ce2ad1f90dc62fa25f0f430ef85eb4b0d8fa0be4f30373bc40a21d28e"
 [[package]]
 name = "dict"
 version = "0.1.0"
-source = "git+https://github.com/ximeiorg/libxime.git?rev=dc95c6c3505cce3e33d9a6ec5652a2f293b1668f#dc95c6c3505cce3e33d9a6ec5652a2f293b1668f"
+source = "git+https://github.com/ximeiorg/libxime.git?rev=3bf4ee8b13c4340cdfcb823ddae8476ff49306fe#3bf4ee8b13c4340cdfcb823ddae8476ff49306fe"
 dependencies = [
  "algo",
  "common",
@@ -1740,7 +1742,7 @@ checksum = "66b7e2430c6dff6a955451e2cfc438f09cea1965a9d6f87f7e3b90decc014099"
 [[package]]
 name = "engine"
 version = "0.1.0"
-source = "git+https://github.com/ximeiorg/libxime.git?rev=dc95c6c3505cce3e33d9a6ec5652a2f293b1668f#dc95c6c3505cce3e33d9a6ec5652a2f293b1668f"
+source = "git+https://github.com/ximeiorg/libxime.git?rev=3bf4ee8b13c4340cdfcb823ddae8476ff49306fe#3bf4ee8b13c4340cdfcb823ddae8476ff49306fe"
 dependencies = [
  "config",
 ]
@@ -2240,7 +2242,7 @@ dependencies = [
 [[package]]
 name = "gears"
 version = "0.1.0"
-source = "git+https://github.com/ximeiorg/libxime.git?rev=dc95c6c3505cce3e33d9a6ec5652a2f293b1668f#dc95c6c3505cce3e33d9a6ec5652a2f293b1668f"
+source = "git+https://github.com/ximeiorg/libxime.git?rev=3bf4ee8b13c4340cdfcb823ddae8476ff49306fe#3bf4ee8b13c4340cdfcb823ddae8476ff49306fe"
 dependencies = [
  "algo",
  "config",
@@ -2249,6 +2251,8 @@ dependencies = [
  "fancy-regex",
  "ferrous-opencc",
  "regex",
+ "rsmarisa",
+ "serde_json",
  "storage",
 ]
 
@@ -3325,15 +3329,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7a79a3332a6609480d7d0c9eab957bca6b455b91bb84e66d19f5ff66294b85b8"
 
 [[package]]
-name = "levers"
-version = "0.1.0"
-source = "git+https://github.com/ximeiorg/libxime.git?rev=dc95c6c3505cce3e33d9a6ec5652a2f293b1668f#dc95c6c3505cce3e33d9a6ec5652a2f293b1668f"
-dependencies = [
- "config",
- "dict",
-]
-
-[[package]]
 name = "libbz2-rs-sys"
 version = "0.2.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3511,8 +3506,7 @@ checksum = "4050469837a6ff301cd14c1f8f24f88549e6d548f24f64e2148eb0f72cebc51f"
 [[package]]
 name = "luna-core"
 version = "4.0.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4d74c6113979be2343d628c5dd113a54b0a26acc6e4d2446ade06939aed240c7"
+source = "git+https://github.com/ximeiorg/libxime.git?rev=3bf4ee8b13c4340cdfcb823ddae8476ff49306fe#3bf4ee8b13c4340cdfcb823ddae8476ff49306fe"
 
 [[package]]
 name = "lzma-rust2"
@@ -4491,7 +4485,7 @@ checksum = "b4596b6d070b27117e987119b4dac604f3c58cfb0b191112e24771b2faeac1a6"
 [[package]]
 name = "plugin-correction"
 version = "0.1.0"
-source = "git+https://github.com/ximeiorg/libxime.git?rev=dc95c6c3505cce3e33d9a6ec5652a2f293b1668f#dc95c6c3505cce3e33d9a6ec5652a2f293b1668f"
+source = "git+https://github.com/ximeiorg/libxime.git?rev=3bf4ee8b13c4340cdfcb823ddae8476ff49306fe#3bf4ee8b13c4340cdfcb823ddae8476ff49306fe"
 dependencies = [
  "algo",
  "dict",
@@ -4502,7 +4496,7 @@ dependencies = [
 [[package]]
 name = "plugin-lua"
 version = "0.1.0"
-source = "git+https://github.com/ximeiorg/libxime.git?rev=dc95c6c3505cce3e33d9a6ec5652a2f293b1668f#dc95c6c3505cce3e33d9a6ec5652a2f293b1668f"
+source = "git+https://github.com/ximeiorg/libxime.git?rev=3bf4ee8b13c4340cdfcb823ddae8476ff49306fe#3bf4ee8b13c4340cdfcb823ddae8476ff49306fe"
 dependencies = [
  "algo",
  "config",
@@ -4517,7 +4511,7 @@ dependencies = [
 [[package]]
 name = "plugin-octagram"
 version = "0.1.0"
-source = "git+https://github.com/ximeiorg/libxime.git?rev=dc95c6c3505cce3e33d9a6ec5652a2f293b1668f#dc95c6c3505cce3e33d9a6ec5652a2f293b1668f"
+source = "git+https://github.com/ximeiorg/libxime.git?rev=3bf4ee8b13c4340cdfcb823ddae8476ff49306fe#3bf4ee8b13c4340cdfcb823ddae8476ff49306fe"
 dependencies = [
  "config",
  "engine",
@@ -4527,7 +4521,7 @@ dependencies = [
 [[package]]
 name = "plugin-predict"
 version = "0.1.0"
-source = "git+https://github.com/ximeiorg/libxime.git?rev=dc95c6c3505cce3e33d9a6ec5652a2f293b1668f#dc95c6c3505cce3e33d9a6ec5652a2f293b1668f"
+source = "git+https://github.com/ximeiorg/libxime.git?rev=3bf4ee8b13c4340cdfcb823ddae8476ff49306fe#3bf4ee8b13c4340cdfcb823ddae8476ff49306fe"
 dependencies = [
  "storage",
 ]
@@ -4535,7 +4529,7 @@ dependencies = [
 [[package]]
 name = "plugin-t9"
 version = "0.1.0"
-source = "git+https://github.com/ximeiorg/libxime.git?rev=dc95c6c3505cce3e33d9a6ec5652a2f293b1668f#dc95c6c3505cce3e33d9a6ec5652a2f293b1668f"
+source = "git+https://github.com/ximeiorg/libxime.git?rev=3bf4ee8b13c4340cdfcb823ddae8476ff49306fe#3bf4ee8b13c4340cdfcb823ddae8476ff49306fe"
 dependencies = [
  "chrono",
  "config",
@@ -6130,7 +6124,7 @@ checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
 [[package]]
 name = "storage"
 version = "0.1.0"
-source = "git+https://github.com/ximeiorg/libxime.git?rev=dc95c6c3505cce3e33d9a6ec5652a2f293b1668f#dc95c6c3505cce3e33d9a6ec5652a2f293b1668f"
+source = "git+https://github.com/ximeiorg/libxime.git?rev=3bf4ee8b13c4340cdfcb823ddae8476ff49306fe#3bf4ee8b13c4340cdfcb823ddae8476ff49306fe"
 dependencies = [
  "engine",
  "memmap2",
