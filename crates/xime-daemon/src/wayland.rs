@@ -477,7 +477,15 @@ impl WaylandLoop {
         crate::speech::init();
 
         let mut conn: Option<Box<dyn ImBackend>> = None;
-        let mut xkb: Option<XkbContext> = None;
+        // XkbContext 与连接无关：context 建一次，keymap 由每条连接的
+        // grab KEYMAP 事件装入（keymap_pending → set_keymap_from_owned_fd，
+        // 重连时新 grab 会覆盖）。此前只在 OpenWaylandSocket（KWin fd）
+        // 分支里创建，直连路径（LXQt/labwc、GNOME、COSMIC 的 standalone）
+        // xkb 永远是 None：`if let Some(ref mut x) = xkb` 不成立，每个
+        // key event 只留一条 debug 就被静默丢弃——不进 rime、也不
+        // forward_key，grab 把键吞掉后应用连原始按键都收不到。
+        // 2026-12-29 LXQt/labwc 实锤。
+        let mut xkb: Option<XkbContext> = XkbContext::new().ok();
         let mut rime = RimeEngine::new();
         let mut plugin_host = PluginHost::new();
         let mut xime_config = XimeConfig::load();
@@ -568,8 +576,6 @@ impl WaylandLoop {
             match self.command_rx.try_recv() {
                 Ok(DaemonCommand::OpenWaylandSocket(fd, display_name)) => {
                     debug!("Connecting from fd for display {}", display_name);
-
-                    xkb = XkbContext::new().ok();
 
                     // 旧连接必须显式拆除后再接管新 fd。
                     //
@@ -1075,6 +1081,11 @@ impl WaylandLoop {
                 let Some(sym) = x.key_from_keycode(event.key + 8) else {
                     continue;
                 };
+                // grab 送的是 evdev 原始码（KWin nativeScanCode / labwc
+                // wlr_keyboard_key_event.keycode），keymap 是标准 xkbcommon
+                // 编号（evdev+8），所以 +8 换算。这行日志是排障锚点：
+                // 2026-12-29 LXQt 排查时 keycode 有日志、keysym 无处可查。
+                debug!("Key sym: keycode={} -> {:#x}", event.key, sym.raw());
                 self.handle_key_event(
                     c,
                     x,
