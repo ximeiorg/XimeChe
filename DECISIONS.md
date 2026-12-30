@@ -1,5 +1,36 @@
 # XimeChe（曦码·澈输入法）重要决策
 
+## 2026-12-29: v2 后端建连后必须主动 get_input_method，虚拟键盘降为可选
+
+**问题**：LXQt/labwc 会话下中文输入完全无效：按键直通应用，daemon 日志
+零事件。`zwp_input_method_manager_v2` 在 registry 里看得见，连接也
+"成功"，但合成器侧没有 IM 对象——v1 的 IM 就是 global 本身（bind 即
+得），v2 的 global 只是 manager，需再 `get_input_method(seat)` 才存在
+对象。全仓没有任何地方调用过这个请求（`create_input_method` 自 init
+提交起就是死代码）；KWin 会话一直走 v1 所以掩盖了它，纯 v2 合成器
+（labwc / GNOME）才暴露。GNOME/COSMIC 的「v2 已具备」结论同样来自
+代码走读，未经真机验证——这次算是补上了实锤。
+
+**决策**：
+
+1. `connect_im_with_connection` 的 v2 分支 init 后立即
+   `create_input_method()`；失败作为连接失败上抛，交给 daemon 既有的
+   heal/重连链，不在这里降级成「半连接」。
+2. `create_input_method` 内部 `zwp_virtual_keyboard_manager_v1` 改为
+   Option：它是 wlroots 扩展，GNOME 等不挂。缺它只影响 `forward_key`
+   与 grab Keymap 转发（no-op），不应让 IM 对象也建不起来；有则照建，
+   Keymap 到达时喂给 vk。
+3. 不在 `init_from_registry` 里建：保持「bind globals」与「请求对象」
+   分层，`connect_from_fd` / `connect()` 等入口语义不变（建连时机由
+   调用方决定）。
+
+**代价**：无 VK manager 的合成器上，v2 路径的未处理键转发是 no-op
+（GNOME 本来也走不了这条，与现状一致）；建连多一次阻塞 roundtrip
+（仅连接时一次）。
+
+**验证**：LXQt/labwc 真机打拼音出中文；workspace 测试与双 feature
+clippy 通过。
+
 ## 2026-12-22: 分数缩放走 wp_fractional_scale_v1 + wp_viewporter
 
 **问题**：issue #45 报告 KDE Plasma Wayland 150% 缩放下候选框背景/边缘发虚。

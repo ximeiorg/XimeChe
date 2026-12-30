@@ -6,16 +6,21 @@
 
 > 目前还在开发中。。。很多功能暂时未实现, 当前功能只满足我的个人需求。。。
 >
-> 注意： 当前输入法只支持 wayland 应用和 KDE（KWin）桌面，不支持 Gnome 。因此你在登录KDE桌面时，需要选择 wayland 模式登录。
+> 注意： 当前输入法只支持 wayland 应用。KDE（KWin）走 VirtualKeyboard fd 机制；
+> COSMIC / LXQt (labwc) 等走 XDG autostart，daemon 直连 `$WAYLAND_DISPLAY`。
+> 因此你在登录KDE桌面时，需要选择 wayland 模式登录。
 > 当前项目的代码实现只是符合了我自己的使用习惯。
 
 
-> **另外，我只考虑支持KDE，不会考虑支持Gnome。如果你想支持gnome，欢迎贡献代码。**
+> **另外，主力验证过的环境是 KDE（KWin，v1 fd）与 COSMIC（v2 直连），LXQt/labwc
+> 也已实锤。GNOME、sway 等其他 Wayland 合成器只要挂出 `zwp_input_method_manager_v2`
+> 就能走同一条直连路径（尚未逐一实测）。遇到问题欢迎贡献代码。**
 
 
 ## 特性
 
-- 基于 Wayland `zwp_input_method_v1` 协议实现，直接对接 KWin
+- 基于 Wayland `zwp_input_method_v1`（KWin fd）与 `zwp_input_method_v2`（COSMIC
+  等直连）双协议实现，按合成器挂出的 global 自动选择后端
 - 双引擎：默认 C++ **librime**，可切纯 Rust **libxime**（编译期 feature，二选一）
 - 自绘候选窗 UI，纯 Rust 渲染
 - 系统托盘 + 独立设置界面（Iced），支持动态切换输入方案
@@ -37,7 +42,9 @@
 
 ## 架构
 
-采用 **daemon + launcher** 分离架构，符合 KDE VirtualKeyboard 规范：
+采用 **daemon + launcher** 分离架构，符合 KDE VirtualKeyboard 规范；COSMIC 等
+没有 fd 注入机制的合成器，则由 daemon 直连 `$WAYLAND_DISPLAY`（standalone），
+或由 launcher 经 `OpenWaylandEnv` 把显示名交给 daemon 自行连接：
 
 ```
 xime-wayland/
@@ -47,12 +54,12 @@ xime-wayland/
 │   ├── xime-ui/          # 候选窗渲染 (tiny-skia + cosmic-text)
 │   ├── xime-tray/        # 系统托盘 (StatusNotifierItem + DBusMenu)
 │   ├── xime-daemon/      # 守护进程（DBus 服务 + Rime + Wayland）
-│   ├── xime-launcher/    # KWin 入口（传递 WAYLAND_SOCKET fd）
+│   ├── xime-launcher/    # 入口：KWin 传 WAYLAND_SOCKET fd；通用 Wayland 会话经 OpenWaylandEnv 交接
 │   ├── xime-setup/       # 设置界面薄壳二进制（Iced，依赖 libimedesktop）
 │   └── xime-pack/        # Debian 打包配置
 ├── resources/
 │   ├── dbus/             # DBus 服务文件
-│   ├── applications/     # 桌面入口文件（xime-launcher / xime-setup）
+│   ├── applications/     # 桌面入口文件（xime-launcher / xime-setup / xime-daemon autostart）
 │   └── icons/            # 多尺寸 PNG 应用图标
 ├── scripts/              # 构建/安装辅助（rime-wubi 方案数据下载等）
 └── dev-install.sh        # 开发安装脚本
@@ -72,25 +79,38 @@ xime-wayland/
 数据流：
 
 ```
-KWin → WAYLAND_SOCKET fd → launcher → DBus → daemon →
-Wayland 连接 → 按键事件 → Rime → 候选词 → 提交文本
+KDE (KWin)：KWin → WAYLAND_SOCKET fd → launcher → DBus(OpenWaylandSocket) → daemon →
+            Wayland 连接 → 按键事件 → Rime → 候选词 → 提交文本
+
+COSMIC 等：XDG autostart → daemon → 直连 $WAYLAND_DISPLAY (zwp_input_method_manager_v2) →
+            按键事件 → Rime → 候选词 → 提交文本
 ```
 
 ## 依赖
 
 ### 系统依赖
 
-- `librime` (>= 1.8) - Rime 输入法引擎（**仅默认后端需要**；libxime 版不需要）
-- `libxkbcommon` (>= 1.0) - 键盘布局处理
-- 安装脚本（`install.sh` / `dev-install.sh`）还需要 `curl` 或 `wget` 下载
-  rime-wubi 方案包，以及 `unzip` / `bsdtar` / `python3` 之一解压
+Debian/Ubuntu 包名（括注 Fedora/openSUSE 等价物），每行给出 crate 链——2026-12 在
+Debian 13 真机逐一验证过，链记下来，下次源码构建不用一个一个报错去重新发现：
 
-安装方法：
+| Debian/Ubuntu | Fedora/openSUSE | crate 链 | 阶段 |
+|---|---|---|---|
+| `librime-dev` | `librime-devel` | librime-sys2 → pkg-config `librime`；仅默认引擎后端需要（libxime 版不要） | 构建+链接 |
+| `libxkbcommon-dev` | `libxkbcommon-devel` | xkbcommon → keysym 转换 | 构建+链接 |
+| `libdbus-1-dev` | `dbus-devel` | libdbus-sys ← dbus ← dbus-secret-service ← keyring（xime-plugin 配置主密钥） | 构建+链接 |
+| `libclang-dev` | `clang-libs` | clang-sys/bindgen ← libquickjs-ng-sys（QuickJS FFI 绑定） | 构建 |
+| `clang` | `clang` | libquickjs-ng-sys 的 build.rs 在非 NDK 桌面构建时钉死 `clang` 二进制编 C 源码；绕行：`TARGET_CC=gcc` | 构建 |
+| `libasound2-dev` | `alsa-devel` | alsa-sys ← alsa ← cpal ← xime-speech-service ← xime-speechd（麦克风录音） | 构建（speechd） |
+| `libwayland-dev` | `wayland-devel` | wayland-sys 默认 dlopen（daemon 的 ldd 里没有 wayland），运行期解析 `libwayland-client.so.0`；dev 包只是保险 | 可选 |
+| `curl` 或 `wget`、`unzip`/`bsdtar`/`python3` | 同左 | 安装脚本下载、解压 rime-wubi 方案包 | 安装 |
 
-```bash
-# Ubuntu/Debian
-sudo apt install librime-dev libxkbcommon-dev
-```
+**不需要系统包的（crate 自带/vendored）**：sqlite3（rusqlite bundled，xime-config 的
+xime.db 用）、zstd（zip ← xime-plugin）、bz2（bzip2 ← xime-daemon）、QuickJS C 源码、
+sherpa-onnx/onnxruntime（speechd 随包自带，见 packaging/README）。
+
+构建后 daemon 动态链接的系统库只有 `libxkbcommon.so.0` 与 `libdbus-1.so.3` 两个，
+其余静态或 dlopen。运行库清单（deb Depends / rpm Requires）见
+[packaging/README.md](packaging/README.md)。
 
 五笔方案数据来自上游 `kingzcheung/rime-wubi` 的 **2.2.2-extra** release 包，安装
 脚本会下载、校验 sha256 并部署到共享数据目录（`~/.local/share/xime/rime-data` 或
@@ -118,27 +138,36 @@ sudo apt install ./xime-libxime-cuda_*_amd64.deb  # 纯 Rust 引擎 + CUDA
 deb / rpm / Arch / 便携包都**内置**了 rime-wubi 方案数据（打包时下载并打进包），
 安装时不需要联网；只有从源码用 `install.sh` / `dev-install.sh` 安装时才会下载。
 
-安装后重新登录 KDE Plasma。
+安装后重新登录桌面（KDE Plasma / COSMIC）。
 
 ### 开发安装
 
-构建依赖（Debian/Ubuntu）：
+构建依赖（Debian/Ubuntu，配系统 librime-dev；各包用途见上面依赖表）：
 
 ```bash
 sudo apt install -y \
   build-essential cmake pkg-config \
+  librime-dev libxkbcommon-dev libdbus-1-dev \
+  libclang-dev clang libasound2-dev libwayland-dev libx11-dev
+```
+
+从源码构建 librime（dist/子模块）时，另加 librime 自己的构建依赖：
+
+```bash
+sudo apt install -y \
   libboost-dev libboost-regex-dev libboost-filesystem-dev \
   libboost-locale-dev libboost-program-options-dev \
   libgoogle-glog-dev libgflags-dev \
-  libyaml-cpp-dev libleveldb-dev libmarisa-dev libopencc-dev \
-  libx11-dev libwayland-dev libxkbcommon-dev
+  libyaml-cpp-dev libleveldb-dev libmarisa-dev libopencc-dev
 ```
 
 ```bash
 ./dev-install.sh
 ```
 
-安装后需要重新登录 KDE Plasma 或重启 KWin。
+安装后注销重登：KDE Plasma 走 KWin VirtualKeyboard 机制（launcher 收 fd 递给
+daemon）；LXQt (labwc) / GNOME / COSMIC / sway 等走 XDG autostart，daemon 直连
+`$WAYLAND_DISPLAY` 绑 `zwp_input_method_manager_v2`。
 
 ## 配置
 
@@ -217,7 +246,12 @@ cargo deb -p xime --variant libxime-cuda
 
 ## 运行
 
-**目前仅支持 KDE Plasma (KWin)**，通过 VirtualKeyboard 机制自动启动。
+- **KDE Plasma (KWin)**：VirtualKeyboard 机制自动启动（KWin 拉起 launcher，fd 经
+  `OpenWaylandSocket` 递给 daemon）。
+- **COSMIC / LXQt (labwc) 等**：XDG autostart 拉起 daemon，直连 `$WAYLAND_DISPLAY`
+  绑 `zwp_input_method_manager_v2`，无需 launcher。
+- 调试：`XIME_BACKEND=cosmic xime-launcher` 强制走 WaylandEnv 模式（launcher 把
+  `$WAYLAND_DISPLAY` 经 `OpenWaylandEnv` 交给 daemon 自行连接）。
 
 ### TODO
 

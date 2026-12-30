@@ -9,7 +9,9 @@ use xime_config::XimeConfig;
 use xime_tray::{InputMode, TrayManager};
 use xime_ui::PanelTheme;
 use xime_ui::{PanelGrid, PanelHit, PanelList, PanelListItem, PanelPage, PANEL_MIN_WIDTH};
-use xime_wayland::{connect_im_from_fd, connect_im_to_env, ImBackend};
+use xime_wayland::{
+    connect_im_from_fd, connect_im_to_display, connect_im_to_env, ImBackend, KeyEvent,
+};
 use xime_xkb::XkbContext;
 use xime_xkb::{keysym_to_letter, Keysym, ModifierState};
 
@@ -419,6 +421,75 @@ fn clean_exit() -> ! {
     std::thread::sleep(Duration::from_millis(150));
     unsafe { libc::_exit(0) }
 }
+/// 旧连接必须显式拆除后再接管新 fd/env。
+///
+/// 背景（2026-10-26 实锤）：启动时 `connect_im_to_env()` 在 KWin 6.x 上
+/// **也可能成功**——KWin 6.7.4 的普通 socket 同样暴露 zwp_input_method_v1，
+/// 与"KWin 下直连必败"的旧假设不符。此时 launcher 再送来 fd（或
+/// OpenWaylandEnv 接管），若直接 `conn = Some(新)` 覆盖，旧连接不会 drop，
+/// 其 IM 对象仍在 KWin 侧注册——KWin 眼里出现两个输入法客户端，双方争抢
+/// keyboard grab，表现为 ACTIVATE/DEACTIVATE 成对快速抖动、按键被吞，
+/// 用户侧就是"输入法完全失效"。
+///
+/// 拆除顺序：先 shutdown 通知合成器注销 IM 对象，再 drop 释放 socket
+/// （drop 本身不保证对象销毁消息送达）。
+fn teardown_im_connection(conn: &mut Option<Box<dyn ImBackend>>, last_active: &mut bool) {
+    if let Some(mut old) = conn.take() {
+        debug!("Dropping previous IM connection before takeover");
+        if let Err(e) = old.shutdown() {
+            warn!("Previous IM connection shutdown failed: {}", e);
+        }
+        drop(old);
+        *last_active = false;
+    }
+}
+
+/// 按键事件进不了 IM 流程（xkb context 缺失 / keysym 映射不出）时的兜底：
+/// grab 已把键吞掉，daemon 不转发应用连原始按键都收不到（2026-12-29
+/// LXQt 实锤）。按下即转发；释放只在未被消费过时转发。
+fn forward_dropped_key(
+    c: &dyn ImBackend,
+    event: &KeyEvent,
+    consumed_presses: &mut std::collections::HashSet<u32>,
+    key_repeat: &mut Option<KeyRepeat>,
+) {
+    if event.pressed || !consumed_presses.contains(&event.key) {
+        c.forward_key(event.serial, event.time, event.key, event.forward_state());
+    } else {
+        consumed_presses.remove(&event.key);
+    }
+    *key_repeat = None;
+}
+
+fn finish_im_connect<F, E>(
+    mode_label: &str,
+    connect_fn: F,
+    rime: &RimeEngine,
+    rt_handle: &tokio::runtime::Handle,
+    tray: &Arc<TrayManager>,
+    conn: &mut Option<Box<dyn ImBackend>>,
+    heal: &mut HealScheduler,
+) where
+    F: FnOnce() -> Result<Box<dyn ImBackend>, E>,
+    E: std::fmt::Display,
+{
+    match connect_fn() {
+        Ok(backend) => {
+            info!("Connected via {}", mode_label);
+            let schemas = rime.available_schemas();
+            let current = rime.get_current_schema().unwrap_or_default();
+            rt_handle.block_on(tray.update_schema_menu(schemas, current));
+            *conn = Some(backend);
+            heal.on_connected();
+        }
+        Err(e) => {
+            error!("Failed to connect ({}): {}", mode_label, e);
+            if conn.is_none() {
+                heal.on_disconnect(Instant::now());
+            }
+        }
+    }
+}
 
 /// 退出前拆除 IM 连接，让合成器立刻回收 keyboard grab。
 ///
@@ -477,7 +548,15 @@ impl WaylandLoop {
         crate::speech::init();
 
         let mut conn: Option<Box<dyn ImBackend>> = None;
-        let mut xkb: Option<XkbContext> = None;
+        // XkbContext 与连接无关：context 建一次，keymap 由每条连接的
+        // grab KEYMAP 事件装入（keymap_pending → set_keymap_from_owned_fd，
+        // 重连时新 grab 会覆盖）。此前只在 OpenWaylandSocket（KWin fd）
+        // 分支里创建，直连路径（LXQt/labwc、GNOME、COSMIC 的 standalone）
+        // xkb 永远是 None：`if let Some(ref mut x) = xkb` 不成立，每个
+        // key event 只留一条 debug 就被静默丢弃——不进 rime、也不
+        // forward_key，grab 把键吞掉后应用连原始按键都收不到。
+        // 2026-12-29 LXQt/labwc 实锤。
+        let mut xkb: Option<XkbContext> = XkbContext::new().ok();
         let mut rime = RimeEngine::new();
         let mut plugin_host = PluginHost::new();
         let mut xime_config = XimeConfig::load();
@@ -568,49 +647,34 @@ impl WaylandLoop {
             match self.command_rx.try_recv() {
                 Ok(DaemonCommand::OpenWaylandSocket(fd, display_name)) => {
                     debug!("Connecting from fd for display {}", display_name);
+                    // 旧连接必须显式拆除后再接管新 fd——拆除顺序与 2026-10-26
+                    // 双客户端抢 grab 的背景见 teardown_im_connection()。
+                    teardown_im_connection(&mut conn, &mut last_active);
 
-                    xkb = XkbContext::new().ok();
+                    finish_im_connect(
+                        "launcher fd (KWin mode)",
+                        || connect_im_from_fd(fd),
+                        &rime,
+                        &self.rt_handle,
+                        &self.tray,
+                        &mut conn,
+                        &mut heal,
+                    );
+                }
+                Ok(DaemonCommand::OpenWaylandEnv(display_name)) => {
+                    debug!("Connecting from env for display {}", display_name);
+                    // 同理：接管前拆掉旧连接（standalone 直连或上一次的 fd/env）。
+                    teardown_im_connection(&mut conn, &mut last_active);
 
-                    // 旧连接必须显式拆除后再接管新 fd。
-                    //
-                    // 背景（2026-10-26 实锤）：启动时 `connect_im_to_env()`
-                    // 在 KWin 6.x 上**也可能成功**——KWin 6.7.4 的普通 socket
-                    // 同样暴露 zwp_input_method_v1，与"KWin 下直连必败"的旧
-                    // 假设不符。此时 launcher 再送来 fd，若直接 `conn = Some(新)`
-                    // 覆盖，旧连接不会 drop，其 IM 对象仍在 KWin 侧注册——
-                    // KWin 眼里出现两个输入法客户端，双方争抢 keyboard grab，
-                    // 表现为 ACTIVATE/DEACTIVATE 成对快速抖动、按键被吞，
-                    // 用户侧就是"输入法完全失效"。
-                    //
-                    // 拆除顺序：先 shutdown 通知 KWin 注销 IM 对象，再 drop
-                    // 释放 socket（drop 本身不保证对象销毁消息送达）。
-                    if let Some(mut old) = conn.take() {
-                        debug!("Dropping previous IM connection before launcher takeover");
-                        if let Err(e) = old.shutdown() {
-                            warn!("Previous IM connection shutdown failed: {}", e);
-                        }
-                        drop(old);
-                        last_active = false;
-                    }
-
-                    match connect_im_from_fd(fd) {
-                        Ok(backend) => {
-                            info!("Connected via launcher fd (KWin mode)");
-                            // 托盘菜单注入方案切换组（levers 此时可用了）。
-                            let schemas = rime.available_schemas();
-                            let current = rime.get_current_schema().unwrap_or_default();
-                            self.rt_handle
-                                .block_on(self.tray.update_schema_menu(schemas, current));
-                            conn = Some(backend);
-                            heal.on_connected();
-                        }
-                        Err(e) => {
-                            error!("Failed to connect: {}", e);
-                            if conn.is_none() {
-                                heal.on_disconnect(Instant::now());
-                            }
-                        }
-                    }
+                    finish_im_connect(
+                        "launcher env (COSMIC/generic Wayland v2 mode)",
+                        || connect_im_to_display(&display_name),
+                        &rime,
+                        &self.rt_handle,
+                        &self.tray,
+                        &mut conn,
+                        &mut heal,
+                    );
                 }
                 Ok(DaemonCommand::ToggleMode) => {
                     debug!("ToggleMode command received");
@@ -1071,44 +1135,63 @@ impl WaylandLoop {
                 event.key, event.pressed
             );
 
-            if let Some(ref mut x) = xkb {
-                let Some(sym) = x.key_from_keycode(event.key + 8) else {
-                    continue;
-                };
-                self.handle_key_event(
-                    c,
-                    x,
-                    rime,
-                    plugin_host,
-                    panel,
-                    quick_send,
-                    panel_state,
-                    last_panel_width,
-                    xime_config,
-                    theme,
-                    event,
-                    sym,
-                    candidate_window_visible,
-                    consumed_presses,
-                    last_input_keysym,
-                    ctrl_root_visible,
-                    last_ascii_mode,
-                    im_enabled,
-                    voice,
+            let Some(ref mut x) = xkb else {
+                warn!(
+                    "Key event dropped: xkb context is None, forwarding raw keycode={}",
+                    event.key
                 );
-                // 只在真实事件之后更新重复状态：合成事件不能把 delay 重新
-                // 计时，否则长按永远等不到下一次重复。
-                let consumed = consumed_presses.contains(&event.key);
-                update_key_repeat(
-                    key_repeat,
-                    event,
-                    sym,
-                    consumed,
-                    repeat_rate,
-                    repeat_delay_ms,
-                    now,
+                forward_dropped_key(c, &event, consumed_presses, key_repeat);
+                continue;
+            };
+
+            // grab 送的是 evdev 原始码（KWin nativeScanCode / labwc
+            // wlr_keyboard_key_event.keycode），keymap 是标准 xkbcommon
+            // 编号（evdev+8），所以 +8 换算，约定见
+            // xime-xkb/tests/keycode_numbering.rs。
+            let Some(sym) = x.key_from_keycode(event.key + 8) else {
+                warn!(
+                    "Key event dropped: no keysym for keycode={}, forwarding raw key",
+                    event.key
                 );
-            }
+                forward_dropped_key(c, &event, consumed_presses, key_repeat);
+                continue;
+            };
+
+            debug!("Mapped keycode={} -> keysym={:#x}", event.key, sym.raw());
+
+            self.handle_key_event(
+                c,
+                x,
+                rime,
+                plugin_host,
+                panel,
+                quick_send,
+                panel_state,
+                last_panel_width,
+                xime_config,
+                theme,
+                event,
+                sym,
+                candidate_window_visible,
+                consumed_presses,
+                last_input_keysym,
+                ctrl_root_visible,
+                last_ascii_mode,
+                im_enabled,
+                voice,
+            );
+            // 只在真实事件之后更新重复状态：合成事件不能把 delay 重新
+            // 计时，否则长按永远等不到下一次重复。
+            let consumed = consumed_presses.contains(&event.key);
+            update_key_repeat(
+                key_repeat,
+                event,
+                sym,
+                consumed,
+                repeat_rate,
+                repeat_delay_ms,
+                now,
+            );
         }
 
         // 单键 PTT 的「按够久了」判定。放在这里而不是按键分支里：按住修饰

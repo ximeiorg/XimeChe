@@ -13,9 +13,11 @@ pub use im_v1::{
     Error as ErrorV1, InputMethodV1Data, InputMethodV1State, Result as ResultV1,
     WaylandConnectionV1,
 };
+use tracing::info;
 
 use std::os::unix::io::OwnedFd;
 use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
 
 use wayland_backend::client::Backend;
 use wayland_client::globals::registry_queue_init;
@@ -443,20 +445,46 @@ pub fn connect_im_from_fd(fd: OwnedFd) -> Result<Box<dyn ImBackend>, String> {
     let stream = UnixStream::from(fd);
     let backend = Backend::connect(stream).map_err(|e| format!("Failed to connect: {e}"))?;
     let connection = Connection::from_backend(backend);
-    connect_im_with_connection(connection)
+    connect_im_with_connection(connection, false)
 }
 
 /// Connect to the compositor via `$WAYLAND_DISPLAY` (standalone mode, e.g.
 /// GNOME where there is no launcher) and select the best available backend.
 pub fn connect_im_to_env() -> Result<Box<dyn ImBackend>, String> {
     let connection = Connection::connect_to_env().map_err(|e| format!("Failed to connect: {e}"))?;
-    connect_im_with_connection(connection)
+    connect_im_with_connection(connection, true)
 }
 
-fn connect_im_with_connection(connection: Connection) -> Result<Box<dyn ImBackend>, String> {
-    // Probe which input method protocol the compositor exposes. Each event
-    // queue needs its own registry initialization; the probe queue is
-    // discarded before the real one is created.
+/// Connect to the compositor via an explicit display name (`OpenWaylandEnv`:
+/// the launcher hands the display over, the daemon connects itself——e.g. the
+/// daemon was D-Bus/systemd activated and can't read `$WAYLAND_DISPLAY`).
+///
+/// Deliberately *not* "setenv WAYLAND_DISPLAY then [`connect_im_to_env`]":
+/// `set_var` is process-global and the daemon is multi-threaded
+/// (tokio/tray/rime), leaving a race window for any thread reading env.
+/// Resolve the socket path directly instead——same shape as
+/// [`connect_im_from_fd`] (UnixStream → Backend::connect), v2 preferred.
+pub fn connect_im_to_display(display_name: &str) -> Result<Box<dyn ImBackend>, String> {
+    let socket_path = if Path::new(display_name).is_absolute() {
+        PathBuf::from(display_name)
+    } else {
+        let mut path = std::env::var_os("XDG_RUNTIME_DIR").ok_or_else(|| {
+            "XDG_RUNTIME_DIR not set (display name is not an absolute path)".to_string()
+        })?;
+        path.push(display_name);
+        PathBuf::from(path)
+    };
+    let stream = UnixStream::connect(&socket_path)
+        .map_err(|e| format!("Failed to connect to {}: {e}", socket_path.display()))?;
+    let backend = Backend::connect(stream).map_err(|e| format!("Failed to create backend: {e}"))?;
+    let connection = Connection::from_backend(backend);
+    connect_im_with_connection(connection, true)
+}
+
+fn connect_im_with_connection(
+    connection: Connection,
+    prefer_v2: bool,
+) -> Result<Box<dyn ImBackend>, String> {
     let (has_v1, has_v2) = {
         let (globals, _probe_queue) = registry_queue_init::<im_v1::InputMethodV1Data>(&connection)
             .map_err(|e| format!("Failed to probe globals: {e}"))?;
@@ -471,24 +499,49 @@ fn connect_im_with_connection(connection: Connection) -> Result<Box<dyn ImBacken
         )
     };
 
-    if has_v1 {
-        let (globals, event_queue) = registry_queue_init(&connection)
-            .map_err(|e| format!("Failed to init registry: {e}"))?;
-        let qh = event_queue.handle();
-        let c =
-            im_v1::WaylandConnectionV1::init_from_registry(connection, globals, event_queue, &qh)
+    let order: &[u8] = if prefer_v2 { &[2, 1] } else { &[1, 2] };
+    for &ver in order {
+        match ver {
+            1 if has_v1 => {
+                let (globals, event_queue) = registry_queue_init(&connection)
+                    .map_err(|e| format!("Failed to init registry: {e}"))?;
+                let qh = event_queue.handle();
+                let c = im_v1::WaylandConnectionV1::init_from_registry(
+                    connection,
+                    globals,
+                    event_queue,
+                    &qh,
+                )
                 .map_err(|e| e.to_string())?;
-        return Ok(Box::new(c));
-    }
+                info!("Selected Wayland IM backend: v1");
+                return Ok(Box::new(c));
+            }
+            2 if has_v2 => {
+                let (globals, event_queue) = registry_queue_init(&connection)
+                    .map_err(|e| format!("Failed to init registry: {e}"))?;
+                let qh = event_queue.handle();
+                let mut c = im_v2::WaylandConnectionV2::init_from_registry(
+                    connection,
+                    globals,
+                    event_queue,
+                    &qh,
+                )
+                .map_err(|e| e.to_string())?;
+                // v2 与 v1 的对象来源不同：v1 的 zwp_input_method_v1 本身就是
+                // global，init 直接 bind；v2 的 init 只 bind manager，必须再
+                // `manager.get_input_method(seat)` 才存在 IM 对象。
+                //
+                // 2026-12-29 LXQt/labwc 实锤：不调用时连接照样"成功"（manager
+                // global 在 registry 里看得见），但合成器侧没有我们的 IM 对象——
+                // capabilities/activate 永远不来，按键直通应用，打拼音出字母，
+                // 日志里连一条事件都没有。fd 与直连两条路径都经过这里。
+                c.create_input_method().map_err(|e| e.to_string())?;
+                info!("Selected Wayland IM backend: v2");
+                return Ok(Box::new(c));
+            }
 
-    if has_v2 {
-        let (globals, event_queue) = registry_queue_init(&connection)
-            .map_err(|e| format!("Failed to init registry: {e}"))?;
-        let qh = event_queue.handle();
-        let c =
-            im_v2::WaylandConnectionV2::init_from_registry(connection, globals, event_queue, &qh)
-                .map_err(|e| e.to_string())?;
-        return Ok(Box::new(c));
+            _ => {}
+        }
     }
 
     Err("No input method protocol available on this display".to_string())
