@@ -1,16 +1,15 @@
 use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
 use std::os::unix::io::{FromRawFd, OwnedFd, RawFd};
 use tracing::debug;
 use xkbcommon::xkb::{
-    keysym_from_name, Context, Keycode, Keymap, Keysym, ModIndex, State, KEYSYM_CASE_INSENSITIVE,
+    keysym_from_name, Context, Keycode, Keymap, Keysym, ModIndex, State, COMPILE_NO_FLAGS,
+    FORMAT_TEXT_V1, KEYSYM_CASE_INSENSITIVE,
 };
 
 use crate::Error;
 use crate::Result;
 
-use std::io::{Read, Seek, SeekFrom};
-
-use xkbcommon::xkb::{COMPILE_NO_FLAGS, FORMAT_TEXT_V1};
 /// Key binding parsed from string like "Ctrl+Alt+F1"
 #[derive(Debug, Clone, Default)]
 pub struct KeyBinding {

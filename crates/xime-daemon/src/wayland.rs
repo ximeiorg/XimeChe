@@ -9,7 +9,9 @@ use xime_config::XimeConfig;
 use xime_tray::{InputMode, TrayManager};
 use xime_ui::PanelTheme;
 use xime_ui::{PanelGrid, PanelHit, PanelList, PanelListItem, PanelPage, PANEL_MIN_WIDTH};
-use xime_wayland::{connect_im_from_fd, connect_im_to_env, ImBackend};
+use xime_wayland::{
+    connect_im_from_fd, connect_im_to_display, connect_im_to_env, ImBackend, KeyEvent,
+};
 use xime_xkb::XkbContext;
 use xime_xkb::{keysym_to_letter, Keysym, ModifierState};
 
@@ -419,6 +421,18 @@ fn clean_exit() -> ! {
     std::thread::sleep(Duration::from_millis(150));
     unsafe { libc::_exit(0) }
 }
+/// 旧连接必须显式拆除后再接管新 fd/env。
+///
+/// 背景（2026-10-26 实锤）：启动时 `connect_im_to_env()` 在 KWin 6.x 上
+/// **也可能成功**——KWin 6.7.4 的普通 socket 同样暴露 zwp_input_method_v1，
+/// 与"KWin 下直连必败"的旧假设不符。此时 launcher 再送来 fd（或
+/// OpenWaylandEnv 接管），若直接 `conn = Some(新)` 覆盖，旧连接不会 drop，
+/// 其 IM 对象仍在 KWin 侧注册——KWin 眼里出现两个输入法客户端，双方争抢
+/// keyboard grab，表现为 ACTIVATE/DEACTIVATE 成对快速抖动、按键被吞，
+/// 用户侧就是"输入法完全失效"。
+///
+/// 拆除顺序：先 shutdown 通知合成器注销 IM 对象，再 drop 释放 socket
+/// （drop 本身不保证对象销毁消息送达）。
 fn teardown_im_connection(conn: &mut Option<Box<dyn ImBackend>>, last_active: &mut bool) {
     if let Some(mut old) = conn.take() {
         debug!("Dropping previous IM connection before takeover");
@@ -428,6 +442,23 @@ fn teardown_im_connection(conn: &mut Option<Box<dyn ImBackend>>, last_active: &m
         drop(old);
         *last_active = false;
     }
+}
+
+/// 按键事件进不了 IM 流程（xkb context 缺失 / keysym 映射不出）时的兜底：
+/// grab 已把键吞掉，daemon 不转发应用连原始按键都收不到（2026-12-29
+/// LXQt 实锤）。按下即转发；释放只在未被消费过时转发。
+fn forward_dropped_key(
+    c: &dyn ImBackend,
+    event: &KeyEvent,
+    consumed_presses: &mut std::collections::HashSet<u32>,
+    key_repeat: &mut Option<KeyRepeat>,
+) {
+    if event.pressed || !consumed_presses.contains(&event.key) {
+        c.forward_key(event.serial, event.time, event.key, event.forward_state());
+    } else {
+        consumed_presses.remove(&event.key);
+    }
+    *key_repeat = None;
 }
 
 fn finish_im_connect<F, E>(
@@ -458,27 +489,6 @@ fn finish_im_connect<F, E>(
             }
         }
     }
-}
-
-fn connect_im_to_env_with_display(
-    display_name: &str,
-) -> Result<Box<dyn ImBackend>, Box<dyn std::error::Error>> {
-    struct WaylandDisplayGuard(Option<std::ffi::OsString>);
-    impl Drop for WaylandDisplayGuard {
-        fn drop(&mut self) {
-            match self.0.take() {
-                Some(prev) => unsafe { std::env::set_var("WAYLAND_DISPLAY", prev) },
-                None => unsafe { std::env::remove_var("WAYLAND_DISPLAY") },
-            }
-        }
-    }
-
-    let prev = std::env::var_os("WAYLAND_DISPLAY");
-    let _guard = WaylandDisplayGuard(prev);
-    unsafe {
-        std::env::set_var("WAYLAND_DISPLAY", display_name);
-    }
-    Ok(connect_im_to_env()?)
 }
 
 /// 退出前拆除 IM 连接，让合成器立刻回收 keyboard grab。
@@ -614,9 +624,6 @@ impl WaylandLoop {
         if launcher_running {
             debug!("xime-launcher is running, deferring to its fd (KWin mode)");
         } else {
-            if xkb.is_none() {
-                xkb = XkbContext::new().ok();
-            }
             match connect_im_to_env() {
                 Ok(backend) => {
                     info!("Connected directly to compositor (standalone mode)");
@@ -661,7 +668,7 @@ impl WaylandLoop {
 
                     finish_im_connect(
                         "launcher env (COSMIC/generic Wayland v2 mode)",
-                        || connect_im_to_env_with_display(&display_name),
+                        || connect_im_to_display(&display_name),
                         &rime,
                         &self.rt_handle,
                         &self.tray,
@@ -1133,26 +1140,20 @@ impl WaylandLoop {
                     "Key event dropped: xkb context is None, forwarding raw keycode={}",
                     event.key
                 );
-                if event.pressed || !consumed_presses.contains(&event.key) {
-                    c.forward_key(event.serial, event.time, event.key, event.forward_state());
-                } else {
-                    consumed_presses.remove(&event.key);
-                }
-                *key_repeat = None;
+                forward_dropped_key(c, &event, consumed_presses, key_repeat);
                 continue;
             };
 
+            // grab 送的是 evdev 原始码（KWin nativeScanCode / labwc
+            // wlr_keyboard_key_event.keycode），keymap 是标准 xkbcommon
+            // 编号（evdev+8），所以 +8 换算，约定见
+            // xime-xkb/tests/keycode_numbering.rs。
             let Some(sym) = x.key_from_keycode(event.key + 8) else {
                 warn!(
                     "Key event dropped: no keysym for keycode={}, forwarding raw key",
                     event.key
                 );
-                if event.pressed || !consumed_presses.contains(&event.key) {
-                    c.forward_key(event.serial, event.time, event.key, event.forward_state());
-                } else {
-                    consumed_presses.remove(&event.key);
-                }
-                *key_repeat = None;
+                forward_dropped_key(c, &event, consumed_presses, key_repeat);
                 continue;
             };
 
